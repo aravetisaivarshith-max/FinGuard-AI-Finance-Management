@@ -1,4 +1,4 @@
-
+import os
 import sqlite3
 from pathlib import Path
 from datetime import date
@@ -13,7 +13,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 DATA_DIR = BASE_DIR / "data"
 
-DB_PATH = DATA_DIR / "finguard.db"
+DB_PATH = Path("/tmp/finguard.db") if Path("/mount/src").exists() else DATA_DIR / "finguard.db"
 
 
 # --------------------------------
@@ -21,15 +21,11 @@ DB_PATH = DATA_DIR / "finguard.db"
 # --------------------------------
 
 def get_connection():
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(DB_PATH)
-
-    # Return rows in dictionary-like format.
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     return connection
-
 
 # --------------------------------
 # 3. CREATE DATABASE TABLE
@@ -380,27 +376,25 @@ def create_users_table():
 
 
 def get_or_create_user(google_sub, email, name):
+    create_users_table()
     connection = get_connection()
-
-    connection.execute("""
-        INSERT INTO users (google_sub, email, name)
-        VALUES (?, ?, ?)
-        ON CONFLICT(google_sub)
-        DO UPDATE SET
-            email = excluded.email,
-            name = excluded.name
-    """, (google_sub, email, name))
-
-    connection.commit()
-
-    user = connection.execute("""
-        SELECT id FROM users
-        WHERE google_sub = ?
-    """, (google_sub,)).fetchone()
-
-    connection.close()
-
-    return user["id"]
+    try:
+        connection.execute("""
+            INSERT INTO users (google_sub, email, name)
+            VALUES (?, ?, ?)
+            ON CONFLICT(google_sub)
+            DO UPDATE SET
+                email = excluded.email,
+                name = excluded.name
+        """, (google_sub, email, name))
+        connection.commit()
+        user = connection.execute("""
+            SELECT id FROM users
+            WHERE google_sub = ?
+        """, (google_sub,)).fetchone()
+        return user["id"]
+    finally:
+        connection.close()
 def add_user_id_columns():
     connection = get_connection()
 
