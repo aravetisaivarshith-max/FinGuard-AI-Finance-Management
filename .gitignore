@@ -1,0 +1,11 @@
+.venv/
+.streamlit/secrets.toml
+__pycache__/
+*.pyc
+*.db
+.env
+data/raw/
+data/processed/
+*.csv
+!transactions.csv
+!data/expense_training_data.csv

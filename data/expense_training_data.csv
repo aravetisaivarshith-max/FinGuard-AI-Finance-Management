@@ -1,0 +1,170 @@
+description,category
+swiggy food order,Food
+zomato food delivery,Food
+restaurant dinner,Food
+grocery store,Food
+supermarket groceries,Food
+vegetable shop,Food
+pizza order,Food
+cafe coffee,Food
+lunch meal,Food
+bakery bread,Food
+milk purchase,Food
+food delivery,Food
+fruit shop purchase,Food
+snacks purchase,Food
+dinner at restaurant,Food
+amazon online shopping,Shopping
+clothing store purchase,Shopping
+shoes purchase,Shopping
+shopping mall purchase,Shopping
+fashion accessories,Shopping
+watch purchase,Shopping
+mobile phone case,Shopping
+household shopping,Shopping
+gift purchase,Shopping
+department store purchase,Shopping
+electronics purchase,Shopping
+shirt purchase,Shopping
+bag purchase,Shopping
+furniture shopping,Shopping
+online product order,Shopping
+home decor purchase,Shopping
+toy store purchase,Shopping
+sports goods purchase,Shopping
+laptop purchase,Shopping
+kitchen appliance purchase,Shopping
+retail store purchase,Shopping
+uber cab ride,Transportation
+ola cab,Transportation
+metro card recharge,Transportation
+bus ticket,Transportation
+train ticket,Transportation
+petrol pump fuel,Transportation
+vehicle parking fee,Transportation
+auto rickshaw fare,Transportation
+bike taxi ride,Transportation
+airport taxi,Transportation
+car servicing,Transportation
+toll payment,Transportation
+bus pass renewal,Transportation
+fuel station payment,Transportation
+cab booking,Transportation
+electricity bill payment,Bills
+water bill payment,Bills
+internet broadband bill,Bills
+mobile recharge,Bills
+gas cylinder bill,Bills
+wifi monthly bill,Bills
+dth recharge,Bills
+postpaid phone bill,Bills
+utility bill,Bills
+house rent payment,Bills
+telephone bill,Bills
+internet subscription bill,Bills
+water connection bill,Bills
+electricity payment,Bills
+monthly maintenance bill,Bills
+college tuition fee,Education
+university exam fee,Education
+textbook purchase,Education
+notebook stationery,Education
+online programming course,Education
+school fees,Education
+lab fee payment,Education
+study materials,Education
+educational subscription,Education
+library membership,Education
+course enrollment,Education
+college books,Education
+classroom fee,Education
+academic course payment,Education
+stationery purchase,Education
+pharmacy purchase,Healthcare
+pharmacy medicine purchase,Healthcare
+medicine purchase from pharmacy,Healthcare
+local pharmacy bill,Healthcare
+medical store purchase,Healthcare
+chemist shop medicine,Healthcare
+prescription medicine purchase,Healthcare
+prescription refill,Healthcare
+tablet purchase at pharmacy,Healthcare
+cough syrup purchase,Healthcare
+doctor consultation fee,Healthcare
+hospital bill payment,Healthcare
+medical lab test,Healthcare
+dental clinic visit,Healthcare
+health checkup,Healthcare
+eye examination,Healthcare
+medical supplies,Healthcare
+clinic appointment,Healthcare
+pharmacy receipt,Healthcare
+medicine shop bill,Healthcare
+healthcare payment,Healthcare
+prescribed tablets,Healthcare
+movie cinema ticket,Entertainment
+netflix subscription,Entertainment
+spotify subscription,Entertainment
+concert ticket,Entertainment
+gaming subscription,Entertainment
+video streaming subscription,Entertainment
+sports event ticket,Entertainment
+bowling game,Entertainment
+amusement park entry,Entertainment
+theater ticket,Entertainment
+arcade game,Entertainment
+music app subscription,Entertainment
+theme park ticket,Entertainment
+movie booking,Entertainment
+game purchase,Entertainment
+monthly salary credited,Salary
+salary deposit,Salary
+payroll credit,Salary
+company salary payment,Salary
+monthly wages received,Salary
+employer salary transfer,Salary
+salary for october,Salary
+paycheck received,Salary
+salary income,Salary
+monthly payroll,Salary
+salary credited to account,Salary
+employee salary,Salary
+freelance project payment,Freelance
+client invoice paid,Freelance
+consulting fee received,Freelance
+design project payment,Freelance
+contract work income,Freelance
+gig payment received,Freelance
+web development client payment,Freelance
+freelance writing payment,Freelance
+service invoice received,Freelance
+project completion payment,Freelance
+client service payment,Freelance
+freelance income,Freelance
+mutual fund redemption,Investment
+dividend received,Investment
+stock sale proceeds,Investment
+interest income credited,Investment
+fixed deposit interest,Investment
+bond interest received,Investment
+investment return credited,Investment
+shares dividend,Investment
+mutual fund payout,Investment
+capital gains received,Investment
+investment income,Investment
+stock dividend payment,Investment
+courier service fee,Other
+laundry service payment,Other
+charity donation,Other
+home repair service,Other
+miscellaneous purchase,Other
+personal expense,Other
+local service payment,Other
+cleaning service fee,Other
+pet supplies,Other
+other payment,Other
+household repair,Other
+general service charge,Other
+personal service,Other
+donation payment,Other
+maintenance service,Other

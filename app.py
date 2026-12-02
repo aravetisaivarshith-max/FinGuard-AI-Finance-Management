@@ -1,0 +1,2152 @@
+
+import streamlit as st
+import pandas as pd
+import numpy as np
+from src.scam_detector import analyze_scam_message
+import joblib
+import plotly.express as px
+from src.database import get_or_create_user
+from src.activity_monitor import (
+    find_possible_duplicates,
+    analyze_daily_frequency,
+    analyze_unusual_spending
+)
+from pathlib import Path
+from datetime import date
+
+from src.database import (
+    initialize_db,
+    add_transaction_for_user,
+    get_transactions_for_user,
+    update_transaction_for_user,
+    delete_transaction_for_user,
+    save_fraud_assessment_for_user,
+    get_fraud_assessments
+)
+
+from src.fraud_detection import create_fraud_features
+
+
+# =====================================================
+# 1. PROJECT PATHS
+# =====================================================
+
+BASE_DIR = Path(__file__).resolve().parent
+
+EXPENSE_MODEL_PATH = (
+    BASE_DIR / "models" / "expense_category_model.joblib"
+)
+
+FRAUD_MODEL_PATH = (
+    BASE_DIR / "models" / "fraud_random_forest.joblib"
+)
+
+ISOLATION_MODEL_PATH = (
+    BASE_DIR / "models" / "isolation_forest.joblib"
+)
+
+
+# =====================================================
+# 2. LOAD EXPENSE CLASSIFICATION MODEL
+# =====================================================
+
+@st.cache_resource
+def load_category_model(model_path, model_version):
+
+    path = Path(model_path)
+
+    if not path.exists():
+        return None
+
+    return joblib.load(path)
+
+
+expense_model_version = (
+    EXPENSE_MODEL_PATH.stat().st_mtime_ns
+    if EXPENSE_MODEL_PATH.exists()
+    else 0
+)
+
+category_model = load_category_model(
+    str(EXPENSE_MODEL_PATH),
+    expense_model_version
+)
+
+
+# =====================================================
+# 3. LOAD RANDOM FOREST FRAUD MODEL
+# =====================================================
+
+@st.cache_resource
+def load_fraud_model(model_path, model_version):
+
+    path = Path(model_path)
+
+    if not path.exists():
+        return None
+
+    artifact = joblib.load(path)
+
+    if (
+        not isinstance(artifact, dict)
+        or "model" not in artifact
+        or "threshold" not in artifact
+    ):
+        raise ValueError("Invalid Random Forest model file.")
+
+    return artifact
+
+
+fraud_model_version = (
+    FRAUD_MODEL_PATH.stat().st_mtime_ns
+    if FRAUD_MODEL_PATH.exists()
+    else 0
+)
+
+fraud_model_artifact = load_fraud_model(
+    str(FRAUD_MODEL_PATH),
+    fraud_model_version
+)
+
+
+# =====================================================
+# 4. LOAD ISOLATION FOREST MODEL
+# =====================================================
+
+@st.cache_resource
+def load_isolation_model(model_path, model_version):
+
+    path = Path(model_path)
+
+    if not path.exists():
+        return None
+
+    artifact = joblib.load(path)
+
+    if (
+        not isinstance(artifact, dict)
+        or "model" not in artifact
+        or "threshold" not in artifact
+    ):
+        raise ValueError("Invalid Isolation Forest model file.")
+
+    return artifact
+
+
+isolation_model_version = (
+    ISOLATION_MODEL_PATH.stat().st_mtime_ns
+    if ISOLATION_MODEL_PATH.exists()
+    else 0
+)
+
+isolation_model_artifact = load_isolation_model(
+    str(ISOLATION_MODEL_PATH),
+    isolation_model_version
+)
+
+
+# =====================================================
+# 5. INITIALIZE DATABASE
+# =====================================================
+
+st.set_page_config(
+    page_title="FinGuard AI",
+    page_icon="🛡️",
+    layout="wide"
+)
+
+# =====================================================
+# GOOGLE AUTHENTICATION
+# =====================================================
+
+if not st.user.is_logged_in:
+    st.markdown("""
+    <style>
+        .stApp {
+            background:
+                radial-gradient(circle at 15% 15%, rgba(16, 185, 129, 0.16), transparent 38%),
+                radial-gradient(circle at 85% 25%, rgba(245, 158, 11, 0.10), transparent 35%),
+                linear-gradient(180deg, #0D1117 0%, #141922 50%, #0D1117 100%);
+            color: #F3F4F6;
+        }
+        .hero-box {
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.09);
+            border-radius: 20px;
+            padding: 48px 36px;
+            text-align: center;
+            margin-top: 12px;
+            margin-bottom: 28px;
+            backdrop-filter: blur(10px);
+        }
+        .hero-badge {
+            display: inline-block;
+            background: rgba(16, 185, 129, 0.15);
+            color: #34D399;
+            border: 1px solid rgba(16, 185, 129, 0.35);
+            padding: 5px 14px;
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            margin-bottom: 16px;
+        }
+        .hero-title {
+            font-size: 46px;
+            font-weight: 800;
+            line-height: 1.12;
+            letter-spacing: -0.03em;
+            color: #FFFFFF;
+            margin-bottom: 14px;
+        }
+        .hero-sub {
+            font-size: 17px;
+            color: #9CA3AF;
+            max-width: 680px;
+            margin: 0 auto 24px auto;
+            line-height: 1.6;
+        }
+        .landing-card {
+            background: rgba(255, 255, 255, 0.035);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 16px;
+            padding: 24px;
+            height: 100%;
+        }
+        .landing-card h4 {
+            color: #FFFFFF;
+            margin-bottom: 8px;
+            font-size: 18px;
+        }
+        .landing-card p {
+            color: #9CA3AF;
+            font-size: 14px;
+            line-height: 1.55;
+            margin: 0;
+        }
+        .section-heading {
+            text-align: center;
+            font-size: 28px;
+            font-weight: 700;
+            color: #FFFFFF;
+            margin: 36px 0 8px 0;
+        }
+        .section-desc {
+            text-align: center;
+            color: #9CA3AF;
+            font-size: 15px;
+            margin-bottom: 24px;
+        }
+        .stButton > button {
+            background: linear-gradient(135deg, #10B981 0%, #059669 100%);
+            color: #04130C;
+            font-weight: 700;
+            border: none;
+            border-radius: 12px;
+            padding: 12px 24px;
+            font-size: 16px;
+        }
+    </style>
+    """, unsafe_allow_html=True)
+
+    # --- HERO SECTION ---
+    st.markdown("""
+    <div class="hero-box">
+        <div class="hero-badge">AI-Powered Personal Finance & Risk Intelligence</div>
+        <div class="hero-title">Track Smarter. Spot Risks Early.</div>
+        <div class="hero-sub">
+            FinGuard AI combines automated expense categorization, interactive cash-flow analytics,
+            behavioral anomaly alerts, and scam-message screening inside a private, user-isolated workspace.
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    _, center_btn, _ = st.columns([1.2, 1, 1.2])
+    with center_btn:
+        st.button("Continue with Google", on_click=st.login, use_container_width=True)
+        st.caption("Uses Google OpenID Connect strictly for account identity—never accesses Gmail or bank logins.")
+
+    # --- SECTION 1: CORE CAPABILITIES ---
+    st.markdown('<div class="section-heading">Everything in One Intelligent Workspace</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-desc">Built for clarity, personal data ownership, and explainable risk indicators.</div>', unsafe_allow_html=True)
+
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        st.markdown("""
+        <div class="landing-card">
+            <h4>AI Expense Categorization</h4>
+            <p>Automatically classifies transactions using TF-IDF & Logistic Regression while letting you review or override any label.</p>
+        </div>
+        """, unsafe_allow_html=True)
+    with c2:
+        st.markdown("""
+        <div class="landing-card">
+            <h4>Cash-Flow & Savings Analytics</h4>
+            <p>Visualizes monthly income vs. expenses, net savings rate, and top spending categories in real time.</p>
+        </div>
+        """, unsafe_allow_html=True)
+    with c3:
+        st.markdown("""
+        <div class="landing-card">
+            <h4>Multi-Layer Risk & Scam Checks</h4>
+            <p>Flags duplicate payments, unusual category spikes, PaySim fraud model signals, and suspicious SMS/chat lures.</p>
+        </div>
+        """, unsafe_allow_html=True)
+
+    st.write("")
+
+    # --- SECTION 2: HOW IT WORKS ---
+    st.markdown('<div class="section-heading">How FinGuard AI Works</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-desc">Three simple steps from sign-in to actionable financial insight.</div>', unsafe_allow_html=True)
+
+    s1, s2, s3 = st.columns(3)
+    with s1:
+        st.markdown("""
+        <div class="landing-card">
+            <h4>1. Private Google Sign-In</h4>
+            <p>Your account is linked to your unique Google identity so every record, chart, and export stays isolated to you.</p>
+        </div>
+        """, unsafe_allow_html=True)
+    with s2:
+        st.markdown("""
+        <div class="landing-card">
+            <h4>2. Add or Import Transactions</h4>
+            <p>Log expenses manually or bulk-upload CSV statements with automatic validation and AI category tagging.</p>
+        </div>
+        """, unsafe_allow_html=True)
+    with s3:
+        st.markdown("""
+        <div class="landing-card">
+            <h4>3. Review Insights & Alerts</h4>
+            <p>Explore spending breakdowns, inspect duplicate or unusual-spend alerts, and screen suspicious messages safely.</p>
+        </div>
+        """, unsafe_allow_html=True)
+
+    st.divider()
+    st.caption("FinGuard AI • Academic & Educational Prototype • Your data remains scoped to your authenticated account.")
+    st.stop()
+
+# =====================================================
+# GET GOOGLE USER DETAILS
+# =====================================================
+
+google_user = st.user.to_dict()
+
+google_sub = google_user.get("sub")
+google_email = google_user.get("email")
+google_name = google_user.get("name", "User")
+
+if not google_sub or not google_email:
+    st.error("Google account verification failed.")
+    st.stop()
+
+if google_user.get("email_verified") is False:
+    st.error("Please use a verified Google account.")
+    st.stop()
+
+
+# =====================================================
+# REGISTER / RETRIEVE DATABASE USER
+# =====================================================
+
+user_id = get_or_create_user(
+    google_sub=google_sub,
+    email=google_email,
+    name=google_name
+)
+
+
+# =====================================================
+# USER SESSION
+# =====================================================
+
+with st.sidebar:
+    st.write(f"Welcome, {google_name}")
+    st.caption(google_email)
+
+    if st.button("Log out", use_container_width=True):
+        st.logout()
+        st.stop()
+# =====================================================
+# USER-SPECIFIC DATABASE SETUP
+# =====================================================
+
+initialize_db()
+
+# =====================================================
+# LOAD USER DATASET
+# =====================================================
+
+transactions = get_transactions_for_user(user_id)
+
+# =====================================================
+# MAIN APPLICATION
+# =====================================================
+# 6. CUSTOM CSS
+# =====================================================
+
+st.markdown("""
+<style>
+    .stApp {
+        background-color: #070A12;
+        color: #F3F4F6;
+    }
+    @media (max-width: 768px) {
+        .hero-title {
+            font-size: 30px !important;
+        }
+        .main-title {
+            font-size: 24px !important;
+        }
+        div[data-testid="stMetric"] {
+            padding: 14px !important;
+            margin-bottom: 8px;
+        }
+        .stButton > button {
+            min-height: 48px !important; /* Thumb-friendly tap targets */
+            font-size: 16px !important;
+        }
+        /* Prevent Plotly charts from overflowing horizontally on mobile */
+        .js-plotly-plot {
+            max-width: 100% !important;
+        }
+    }
+    section[data-testid="stSidebar"] {
+        background-color: #0B101B;
+        border-right: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    .main-title {
+        font-size: 32px;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+        color: #FFFFFF;
+        margin-bottom: 2px;
+    }
+
+    .sub-title {
+        color: #94A3B8;
+        font-size: 14px;
+        margin-bottom: 18px;
+    }
+
+    div[data-testid="stMetric"] {
+        background: #0F1624;
+        border: 1px solid rgba(255, 255, 255, 0.07);
+        padding: 18px 20px;
+        border-radius: 14px;
+    }
+
+    div[data-testid="stMetric"] label {
+        color: #94A3B8 !important;
+        font-size: 12px !important;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+    }
+
+    div[data-testid="stMetric"] div[data-testid="stMetricValue"] {
+        color: #FFFFFF !important;
+        font-weight: 700 !important;
+    }
+
+    /* Highlight first KPI card in emerald fintech style */
+    div[data-testid="stHorizontalBlock"] > div:first-child div[data-testid="stMetric"] {
+        background: linear-gradient(135deg, #00D67D 0%, #00B368 100%);
+        border: none;
+    }
+
+    div[data-testid="stHorizontalBlock"] > div:first-child div[data-testid="stMetric"] label,
+    div[data-testid="stHorizontalBlock"] > div:first-child div[data-testid="stMetric"] div[data-testid="stMetricValue"] {
+        color: #04130C !important;
+    }
+
+    .finguard-card {
+        background: #0F1624;
+        border: 1px solid rgba(255, 255, 255, 0.07);
+        border-radius: 14px;
+        padding: 18px 20px;
+        margin-bottom: 14px;
+    }
+
+    .stButton > button[kind="primary"] {
+        background-color: #00D67D;
+        color: #04130C;
+        font-weight: 700;
+        border: none;
+        border-radius: 10px;
+    }
+
+    .stButton > button[kind="primary"]:hover {
+        background-color: #00E687;
+        color: #04130C;
+    }
+</style>
+""", unsafe_allow_html=True)
+
+
+# =====================================================
+# 7. SIDEBAR NAVIGATION
+# =====================================================
+
+st.sidebar.title("🛡️ FinGuard AI")
+
+st.sidebar.caption("Personal Finance Intelligence")
+
+page = st.sidebar.radio(
+    "Navigation",
+    [
+        "Overview",
+        "Risk Monitoring Dashboard",
+        "Add Transaction",
+        "Transaction History",
+        "Analytics",
+        "Fraud Intelligence Center",
+        "Suspicious Activity Monitoring",
+        "Scam Awareness"
+    ]
+)
+
+st.sidebar.divider()
+
+st.sidebar.caption(
+    "Manage your money. Understand your transactions."
+)
+
+
+# =====================================================
+# 8. EXPENSE CATEGORY PREDICTION
+# =====================================================
+
+def predict_category(description, transaction_type):
+
+    if category_model is None:
+        return None, None
+
+    probabilities = category_model.predict_proba(
+        [description]
+    )[0]
+
+    classes = list(category_model.classes_)
+
+    scores = dict(zip(classes, probabilities))
+
+    if transaction_type == "expense":
+
+        allowed_categories = [
+            "Food",
+            "Shopping",
+            "Transportation",
+            "Bills",
+            "Education",
+            "Healthcare",
+            "Entertainment",
+            "Other"
+        ]
+
+    else:
+
+        allowed_categories = [
+            "Salary",
+            "Freelance",
+            "Investment",
+            "Other"
+        ]
+
+    available_scores = {
+        category: scores[category]
+        for category in allowed_categories
+        if category in scores
+    }
+
+    if not available_scores:
+        return None, None
+
+    best_category = max(
+        available_scores,
+        key=available_scores.get
+    )
+
+    confidence = available_scores[best_category]
+
+    return best_category, float(confidence)
+
+
+# =====================================================
+# 9. LOAD TRANSACTION DATA
+# =====================================================
+
+transactions = get_transactions_for_user(user_id)
+
+df = pd.DataFrame(transactions)
+
+
+# =====================================================
+# 10. FINANCIAL CALCULATIONS
+# =====================================================
+
+total_income = sum(
+    float(row["amount"])
+    for row in transactions
+    if row["transaction_type"] == "income"
+)
+
+total_expenses = sum(
+    float(row["amount"])
+    for row in transactions
+    if row["transaction_type"] == "expense"
+)
+
+net_balance = total_income - total_expenses
+
+
+# =====================================================
+# 11. OVERVIEW PAGE
+# =====================================================
+
+if page == "Overview":
+
+    st.markdown(
+        f'<div class="main-title">Welcome back, {google_name.split()[0]}</div>',
+        unsafe_allow_html=True
+    )
+
+    st.markdown(
+        '<div class="sub-title">'
+        'Personal cash flow, savings, and transaction summary'
+        '</div>',
+        unsafe_allow_html=True
+    )
+
+    st.write("")
+
+    savings_rate = (net_balance / total_income * 100) if total_income > 0 else 0.0
+
+    col1, col2, col3, col4 = st.columns(4)
+
+    col1.metric(
+        "Net Balance",
+        f"₹{net_balance:,.2f}"
+    )
+
+    col2.metric(
+        "Total Income",
+        f"₹{total_income:,.2f}"
+    )
+
+    col3.metric(
+        "Total Expenses",
+        f"₹{total_expenses:,.2f}"
+    )
+
+    col4.metric(
+        "Savings Rate",
+        f"{savings_rate:.1f}%"
+    )
+
+    st.write("")
+
+    if df.empty:
+
+        st.info(
+            "No transactions yet. "
+            "Go to Add Transaction to enter your first transaction."
+        )
+
+    else:
+
+        chart_df = df.copy()
+        chart_df["amount"] = pd.to_numeric(chart_df["amount"], errors="coerce").fillna(0.0)
+        chart_df["transaction_date"] = pd.to_datetime(chart_df["transaction_date"], errors="coerce")
+        chart_df["transaction_type"] = chart_df["transaction_type"].astype(str).str.strip().str.lower()
+
+        left_col, right_col = st.columns([1.65, 1])
+
+        with left_col:
+            st.markdown('<div class="finguard-card">', unsafe_allow_html=True)
+            st.subheader("Cash Flow Trend")
+            valid_trend = chart_df.dropna(subset=["transaction_date"]).sort_values("transaction_date")
+            if not valid_trend.empty:
+                grouped_trend = (
+                    valid_trend.groupby(["transaction_date", "transaction_type"])["amount"]
+                    .sum()
+                    .reset_index()
+                )
+                fig_line = px.line(
+                    grouped_trend,
+                    x="transaction_date",
+                    y="amount",
+                    color="transaction_type",
+                    markers=True,
+                    template="plotly_dark",
+                    color_discrete_map={"income": "#00D67D", "expense": "#F43F5E"},
+                    labels={"transaction_date": "Date", "amount": "Amount (₹)", "transaction_type": "Type"}
+                )
+                fig_line.update_layout(
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    plot_bgcolor="rgba(0,0,0,0)",
+                    margin=dict(l=10, r=10, t=20, b=10),
+                    height=300
+                )
+                st.plotly_chart(fig_line, use_container_width=True)
+            else:
+                st.info("No valid dates available for trend line.")
+            st.markdown('</div>', unsafe_allow_html=True)
+
+        with right_col:
+            st.markdown('<div class="finguard-card">', unsafe_allow_html=True)
+            st.subheader("Spending by Category")
+            exp_df = chart_df[chart_df["transaction_type"] == "expense"]
+            if not exp_df.empty:
+                cat_df = (
+                    exp_df.groupby("category", dropna=False)["amount"]
+                    .sum()
+                    .reset_index()
+                    .sort_values("amount", ascending=False)
+                )
+                fig_donut = px.pie(
+                    cat_df,
+                    names="category",
+                    values="amount",
+                    hole=0.62,
+                    template="plotly_dark",
+                    color_discrete_sequence=["#00D67D", "#3B82F6", "#8B5CF6", "#F59E0B", "#EC4899", "#06B6D4"]
+                )
+                fig_donut.update_layout(
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    plot_bgcolor="rgba(0,0,0,0)",
+                    margin=dict(l=10, r=10, t=20, b=10),
+                    height=300,
+                    showlegend=True
+                )
+                st.plotly_chart(fig_donut, use_container_width=True)
+            else:
+                st.info("Add expense transactions to see category breakdown.")
+            st.markdown('</div>', unsafe_allow_html=True)
+
+        st.markdown('<div class="finguard-card">', unsafe_allow_html=True)
+        st.subheader("Recent Transactions")
+        recent = df.head(5).copy()
+        recent["amount"] = recent["amount"].map(
+            lambda value: f"₹{float(value):,.2f}"
+        )
+        st.dataframe(
+            recent[
+                [
+                    "transaction_date",
+                    "description",
+                    "amount",
+                    "transaction_type",
+                    "category"
+                ]
+            ],
+            hide_index=True,
+            use_container_width=True
+        )
+        st.markdown('</div>', unsafe_allow_html=True)
+
+# =====================================================
+# 12. ADD TRANSACTION PAGE
+# =====================================================
+
+elif page == "Add Transaction":
+
+    st.title("Add New Transaction")
+
+    st.write(
+        "Enter your financial transaction. "
+        "FinGuard AI can automatically suggest a category."
+    )
+
+    if category_model is None:
+
+        st.warning(
+            "Expense AI model not found. "
+            "Train it using python src/train_category_model.py"
+        )
+
+    with st.form(
+        "transaction_form",
+        clear_on_submit=True
+    ):
+
+        transaction_type = st.selectbox(
+            "Transaction Type",
+            ["expense", "income"],
+            format_func=lambda value: value.title()
+        )
+
+        description = st.text_input(
+            "Description",
+            placeholder="Example: Swiggy dinner"
+        )
+
+        amount = st.number_input(
+            "Amount (₹)",
+            min_value=0.01,
+            value=100.00,
+            step=100.00
+        )
+
+        transaction_date = st.date_input(
+            "Transaction Date",
+            value=date.today()
+        )
+
+        category_options = [
+            "Auto-detect with AI",
+            "Uncategorized",
+            "Food",
+            "Shopping",
+            "Transportation",
+            "Bills",
+            "Education",
+            "Healthcare",
+            "Entertainment",
+            "Salary",
+            "Freelance",
+            "Investment",
+            "Other"
+        ]
+
+        category = st.selectbox(
+            "Category",
+            category_options
+        )
+
+        payment_method = st.selectbox(
+            "Payment Method",
+            [
+                "Not specified",
+                "UPI",
+                "Cash",
+                "Debit Card",
+                "Credit Card",
+                "Bank Transfer",
+                "Other"
+            ]
+        )
+
+        notes = st.text_area(
+            "Notes (Optional)",
+            placeholder="Additional transaction information..."
+        )
+
+        submitted = st.form_submit_button(
+            "Add Transaction",
+            use_container_width=True
+        )
+
+    if submitted:
+
+        if not description.strip():
+
+            st.error(
+                "Please enter a transaction description."
+            )
+
+        elif (
+            category == "Auto-detect with AI"
+            and category_model is None
+        ):
+
+            st.error(
+                "AI model unavailable. Select a category manually "
+                "or train the model."
+            )
+
+        else:
+
+            final_category = category
+            model_confidence = None
+            ai_used = False
+
+            if category == "Auto-detect with AI":
+
+                predicted_category, model_confidence = (
+                    predict_category(
+                        description,
+                        transaction_type
+                    )
+                )
+
+                if predicted_category is None:
+
+                    st.error(
+                        "AI could not suggest a category. "
+                        "Please select one manually."
+                    )
+
+                else:
+
+                    final_category = predicted_category
+                    ai_used = True
+
+            if category != "Auto-detect with AI" or ai_used:
+
+                try:
+
+                    transaction_id = add_transaction_for_user(
+                        user_id=user_id,
+                        transaction_date=transaction_date.isoformat(),
+                        description=description,
+                        amount=amount,
+                        transaction_type=transaction_type,
+                        category=final_category,
+                        payment_method=(
+                            None
+                            if payment_method == "Not specified"
+                            else payment_method
+                        ),
+                        notes=notes.strip() or None
+                    )
+
+                    st.success(
+                        f"Transaction #{transaction_id} saved successfully!"
+                    )
+
+                    if ai_used:
+
+                        st.info(
+                            f"AI suggested category: {final_category}"
+                        )
+
+                        st.caption(
+                            f"Model score: {model_confidence:.1%}. "
+                            "This is a model score, not a guarantee "
+                            "of correctness."
+                        )
+
+                except (ValueError, TypeError) as error:
+
+                    st.error(
+                        f"Could not save transaction: {error}"
+                    )
+
+
+# =====================================================
+# 13. TRANSACTION HISTORY
+# =====================================================
+
+elif page == "Transaction History":
+
+    st.title("Transaction History")
+
+    st.write(
+        "View and manage your saved transactions."
+    )
+
+    if df.empty:
+
+        st.info(
+            "No transactions have been recorded yet."
+        )
+
+    else:
+
+        display_df = df.copy()
+
+        display_df["amount"] = display_df["amount"].map(
+            lambda value: f"₹{value:,.2f}"
+        )
+
+        st.dataframe(
+            display_df[
+                [
+                    "id",
+                    "transaction_date",
+                    "description",
+                    "amount",
+                    "transaction_type",
+                    "category",
+                    "payment_method"
+                ]
+            ],
+            hide_index=True,
+            use_container_width=True
+        )
+        # --- CSV EXPORT (SCOPED TO CURRENT USER) ---
+        export_df = pd.DataFrame(transactions)
+        csv_bytes = export_df.to_csv(index=False).encode("utf-8")
+        st.download_button(
+            "Download my transactions (CSV)",
+            data=csv_bytes,
+            file_name="my_finguard_transactions.csv",
+            mime="text/csv",
+        )
+
+        st.divider()
+        st.subheader("Import Transactions from CSV")
+        st.caption(
+            "Required columns: transaction_date, description, amount, transaction_type. "
+            "Optional: category, payment_method, notes."
+        )
+
+        uploaded_csv = st.file_uploader("Upload CSV file", type=["csv"], key="tx_csv_upload")
+        if uploaded_csv is not None:
+            try:
+                raw_df = pd.read_csv(uploaded_csv)
+                required_cols = {"transaction_date", "description", "amount", "transaction_type"}
+                missing_cols = required_cols - set(raw_df.columns)
+
+                if missing_cols:
+                    st.error(f"Missing required columns: {sorted(missing_cols)}")
+                else:
+                    work_df = raw_df.copy()
+                    work_df["parsed_date"] = pd.to_datetime(work_df["transaction_date"], errors="coerce")
+                    work_df["parsed_amount"] = pd.to_numeric(work_df["amount"], errors="coerce")
+                    work_df["clean_type"] = (
+                        work_df["transaction_type"]
+                        .astype(str)
+                        .str.strip()
+                        .str.lower()
+                        .replace({
+                            "credit": "income",
+                            "debit": "expense",
+                        })
+                    )
+                    work_df["clean_desc"] = work_df["description"].fillna("").astype(str).str.strip()
+
+                    valid_mask = (
+                        work_df["parsed_date"].notna()
+                        & work_df["parsed_amount"].notna()
+                        & (work_df["parsed_amount"] > 0)
+                        & work_df["clean_type"].isin(["income", "expense"])
+                        & (work_df["clean_desc"] != "")
+                    )
+
+                    accepted_df = work_df.loc[valid_mask].copy()
+                    rejected_count = int((~valid_mask).sum())
+
+                    st.write(f"Accepted rows: **{len(accepted_df)}** | Rejected rows: **{rejected_count}**")
+                    if not accepted_df.empty:
+                        st.dataframe(
+                            accepted_df[["transaction_date", "description", "amount", "transaction_type"]].head(20),
+                            hide_index=True,
+                            use_container_width=True,
+                        )
+                        if st.button("Confirm Import to My Account", type="primary"):
+                            imported_count = 0
+                            for _, row in accepted_df.iterrows():
+                                cat_val = (
+                                    str(row["category"]).strip()
+                                    if "category" in work_df.columns and pd.notna(row["category"]) and str(row["category"]).strip()
+                                    else "Uncategorized"
+                                )
+                                pay_val = (
+                                    str(row["payment_method"]).strip()
+                                    if "payment_method" in work_df.columns and pd.notna(row["payment_method"]) and str(row["payment_method"]).strip()
+                                    else None
+                                )
+                                notes_val = (
+                                    str(row["notes"]).strip()
+                                    if "notes" in work_df.columns and pd.notna(row["notes"]) and str(row["notes"]).strip()
+                                    else None
+                                )
+                                add_transaction_for_user(
+                                    user_id=user_id,
+                                    transaction_date=row["parsed_date"].strftime("%Y-%m-%d"),
+                                    description=row["clean_desc"],
+                                    amount=float(row["parsed_amount"]),
+                                    transaction_type=row["clean_type"],
+                                    category=cat_val,
+                                    payment_method=pay_val,
+                                    notes=notes_val,
+                                )
+                                imported_count += 1
+                            st.success(f"Imported {imported_count} transaction(s) into your account.")
+                            st.rerun()
+            except Exception as err:
+                st.error(f"Could not read CSV file: {err}")
+        st.divider()
+        st.subheader("Edit a Transaction")
+
+        tx_by_label = {
+            f"#{row['id']} - {row['description']} (₹{row['amount']:,.2f})": row
+            for row in transactions
+        }
+        selected_edit_label = st.selectbox(
+            "Select transaction to edit",
+            list(tx_by_label.keys()),
+            key="edit_tx_select",
+        )
+        selected_tx = tx_by_label[selected_edit_label]
+
+        with st.form("edit_transaction_form"):
+            edit_date = st.date_input(
+                "Date",
+                value=pd.to_datetime(selected_tx["transaction_date"]).date(),
+            )
+            edit_description = st.text_input(
+                "Description",
+                value=selected_tx["description"],
+            )
+            edit_amount = st.number_input(
+                "Amount (₹)",
+                min_value=0.01,
+                value=float(selected_tx["amount"]),
+                step=1.0,
+            )
+
+            type_options = ["expense", "income"]
+            current_type = str(selected_tx["transaction_type"]).strip().lower()
+            type_index = (
+                type_options.index(current_type)
+                if current_type in type_options
+                else 0
+            )
+            edit_type = st.selectbox(
+                "Transaction Type",
+                type_options,
+                index=type_index,
+            )
+
+            edit_category = st.text_input(
+                "Category",
+                value=selected_tx["category"],
+            )
+            edit_payment = st.text_input(
+                "Payment Method",
+                value=selected_tx["payment_method"],
+            )
+            edit_notes = st.text_area(
+                "Notes",
+                value=selected_tx.get("notes") or "",
+            )
+
+            submitted = st.form_submit_button("Save Changes")
+
+        if submitted:
+            if not edit_description.strip():
+                st.error("Description cannot be empty.")
+            else:
+                try:
+                    updated = update_transaction_for_user(
+                        user_id,
+                        selected_tx["id"],
+                        str(edit_date),
+                        edit_description.strip(),
+                        edit_amount,
+                        edit_type,
+                        edit_category.strip(),
+                        edit_payment.strip(),
+                        edit_notes.strip(),
+                    )
+                    if updated:
+                        st.success("Transaction updated successfully!")
+                        st.rerun()
+                    else:
+                        st.error("Transaction could not be found.")
+                except ValueError as err:
+                    st.error(str(err))
+
+        st.divider()
+
+        st.subheader("Delete a Transaction")
+
+        options = {
+            (
+                f"#{row['id']} - {row['description']} "
+                f"(₹{row['amount']:,.2f})"
+            ): row["id"]
+            for row in transactions
+        }
+
+        selected = st.selectbox(
+            "Select transaction",
+            list(options.keys())
+        )
+
+        if st.button("Delete Selected Transaction"):
+
+            deleted = delete_transaction_for_user(
+                user_id,
+                options[selected]
+            )
+
+            if deleted:
+
+                st.success(
+                    "Transaction deleted successfully!"
+                )
+
+                st.rerun()
+
+            else:
+
+                st.error(
+                    "Transaction could not be found."
+                )
+
+
+# =====================================================
+# 14. FRAUD INTELLIGENCE CENTER
+# =====================================================
+
+elif page == "Fraud Intelligence Center":
+
+    st.title("🛡️ Fraud Intelligence Center")
+
+    st.write(
+        "Analyze transaction characteristics using "
+        "our trained machine-learning models."
+    )
+
+    st.warning(
+        "Experimental demonstration using synthetic PaySim data. "
+        "Results are not proof of fraud or legitimacy and must "
+        "not be used to make real payment decisions."
+    )
+
+    st.divider()
+
+    st.subheader("Analyze a Transaction")
+
+    st.write(
+        "Enter the transaction information below."
+    )
+
+    if fraud_model_artifact is None:
+
+        st.error(
+            "Random Forest model not found. "
+            "Run python src/train_fraud_random_forest.py"
+        )
+
+    else:
+
+        with st.form("fraud_analysis_form"):
+
+            transaction_type = st.selectbox(
+                "Transaction Type",
+                ["TRANSFER", "CASH_OUT"]
+            )
+
+            amount = st.number_input(
+                "Transaction Amount",
+                min_value=0.01,
+                value=1000.00,
+                step=100.00
+            )
+
+            oldbalance_org = st.number_input(
+                "Sender Balance Before Transaction",
+                min_value=0.0,
+                value=5000.00,
+                step=100.00
+            )
+
+            oldbalance_dest = st.number_input(
+                "Recipient Balance Before Transaction",
+                min_value=0.0,
+                value=2000.00,
+                step=100.00
+            )
+
+            analyze = st.form_submit_button(
+                "Analyze Transaction",
+                use_container_width=True
+            )
+
+        if analyze:
+
+            try:
+
+                # --------------------------------
+                # PREPARE FEATURES
+                # --------------------------------
+
+                fraud_features = create_fraud_features(
+                    transaction_type=transaction_type,
+                    amount=amount,
+                    oldbalance_org=oldbalance_org,
+                    oldbalance_dest=oldbalance_dest
+                )
+
+                # --------------------------------
+                # RANDOM FOREST PREDICTION
+                # --------------------------------
+
+                fraud_model = fraud_model_artifact["model"]
+
+                fraud_threshold = float(
+                    fraud_model_artifact["threshold"]
+                )
+
+                expected_fraud_features = (
+                    fraud_model_artifact.get("features")
+                )
+
+                if (
+                    expected_fraud_features is not None
+                    and list(fraud_features.columns)
+                    != list(expected_fraud_features)
+                ):
+
+                    raise ValueError(
+                        "Random Forest feature mismatch."
+                    )
+
+                fraud_score = float(
+                    fraud_model.predict_proba(
+                        fraud_features
+                    )[0][1]
+                )
+
+                fraud_flagged = (
+                    fraud_score >= fraud_threshold
+                )
+
+                # --------------------------------
+                # ISOLATION FOREST PREDICTION
+                # --------------------------------
+
+                anomaly_score = None
+                anomaly_threshold = None
+                anomaly_flagged = None
+
+                if isolation_model_artifact is not None:
+
+                    isolation_model = (
+                        isolation_model_artifact["model"]
+                    )
+
+                    anomaly_threshold = float(
+                        isolation_model_artifact["threshold"]
+                    )
+
+                    expected_anomaly_features = (
+                        isolation_model_artifact.get("features")
+                    )
+
+                    if (
+                        expected_anomaly_features is not None
+                        and list(fraud_features.columns)
+                        != list(expected_anomaly_features)
+                    ):
+
+                        raise ValueError(
+                            "Isolation Forest feature mismatch."
+                        )
+
+                    anomaly_score = float(
+                        -isolation_model.score_samples(
+                            fraud_features
+                        )[0]
+                    )
+
+                    anomaly_flagged = (
+                        anomaly_score >= anomaly_threshold
+                    )
+                # ---------------------------------------
+                # SAVE FRAUD ASSESSMENT
+                # ---------------------------------------
+
+                assessment_id = save_fraud_assessment_for_user(
+                    user_id=user_id,
+                    transaction_type=transaction_type,
+                    amount=amount,
+                    fraud_score=fraud_score,
+                    fraud_threshold=fraud_threshold,
+                    fraud_flagged=fraud_flagged,
+                    anomaly_score=anomaly_score,
+                    anomaly_threshold=anomaly_threshold,
+                    anomaly_flagged=anomaly_flagged
+                )
+
+                st.caption(
+                    f"Assessment #{assessment_id} saved to database."
+                )
+                # =================================
+                # DISPLAY RESULTS
+                # =================================
+
+                st.divider()
+
+                st.subheader("Fraud Intelligence Results")
+
+                # --------------------------------
+                # MODEL 1: RANDOM FOREST
+                # --------------------------------
+
+                st.markdown(
+                    "### 1. AI Fraud Detection"
+                )
+
+                col1, col2 = st.columns(2)
+
+                col1.metric(
+                    "Random Forest Score",
+                    f"{fraud_score:.2%}"
+                )
+
+                col2.metric(
+                    "Alert Threshold",
+                    f"{fraud_threshold:.2%}"
+                )
+
+                st.progress(
+                    min(max(fraud_score, 0.0), 1.0)
+                )
+
+                if fraud_flagged:
+
+                    st.error(
+                        "Potentially Suspicious Transaction"
+                    )
+
+                    st.write(
+                        "The Random Forest model score crossed "
+                        "its configured alert threshold."
+                    )
+
+                else:
+
+                    st.success(
+                        "Below Random Forest Alert Threshold"
+                    )
+
+                    st.write(
+                        "The transaction did not cross the "
+                        "configured fraud alert threshold."
+                    )
+
+                # --------------------------------
+                # MODEL 2: ISOLATION FOREST
+                # --------------------------------
+
+                st.divider()
+
+                st.markdown(
+                    "### 2. Unusual Transaction Detection"
+                )
+
+                if isolation_model_artifact is None:
+
+                    st.warning(
+                        "Isolation Forest model is unavailable."
+                    )
+
+                else:
+
+                    col1, col2 = st.columns(2)
+
+                    col1.metric(
+                        "Anomaly Score",
+                        f"{anomaly_score:.6f}"
+                    )
+
+                    col2.metric(
+                        "Anomaly Threshold",
+                        f"{anomaly_threshold:.6f}"
+                    )
+
+                    if anomaly_flagged:
+
+                        st.warning(
+                            "Unusual Transaction Pattern Detected"
+                        )
+
+                        st.write(
+                            "Isolation Forest considers this "
+                            "transaction unusual compared with "
+                            "patterns learned during training."
+                        )
+
+                    else:
+
+                        st.info(
+                            "No Anomaly Above Configured Threshold"
+                        )
+
+                        st.write(
+                            "The transaction did not cross the "
+                            "configured anomaly threshold."
+                        )
+
+                # --------------------------------
+                # COMBINED FINDINGS
+                # --------------------------------
+
+                st.divider()
+
+                st.markdown(
+                    "### 3. Combined Findings"
+                )
+
+                if anomaly_flagged is None:
+
+                    st.info(
+                        "Only Random Forest results are available."
+                    )
+
+                elif fraud_flagged and anomaly_flagged:
+
+                    st.error(
+                        "Both models generated alerts. "
+                        "Further review is recommended."
+                    )
+
+                elif fraud_flagged:
+
+                    st.warning(
+                        "Random Forest generated an alert, "
+                        "but Isolation Forest did not."
+                    )
+
+                elif anomaly_flagged:
+
+                    st.warning(
+                        "Isolation Forest detected an unusual "
+                        "pattern, but Random Forest did not "
+                        "cross its fraud alert threshold."
+                    )
+
+                else:
+
+                    st.success(
+                        "Neither model crossed its configured "
+                        "alert threshold."
+                    )
+
+                # --------------------------------
+                # DISCLAIMER
+                # --------------------------------
+
+                st.info(
+                    "These are separate experimental model outputs. "
+                    "An anomaly is not necessarily fraud. Model scores "
+                    "are not calibrated probabilities. The models use "
+                    "synthetic PaySim data and are not connected to "
+                    "real banking systems."
+                )
+
+            except (
+                ValueError,
+                TypeError,
+                KeyError
+            ) as error:
+
+                st.error(
+                    f"Transaction analysis failed: {error}"
+                )
+# =====================================================
+# ANALYTICS PAGE
+# =====================================================
+
+elif page == "Analytics":
+
+    st.title("📊 Personal Finance Analytics")
+    st.write("Explore your cash flow, category spending, and financial trends.")
+
+    # 1. Fetch strictly user-scoped records
+    records = get_transactions_for_user(user_id)
+    df_analytics = pd.DataFrame(records)
+
+    if df_analytics.empty:
+        st.info("No transaction data available yet. Add some transactions to view analytics.")
+    else:
+        # 2. Clean and parse data safely to avoid errors
+        df_analytics["amount"] = pd.to_numeric(df_analytics["amount"], errors="coerce").fillna(0.0)
+        df_analytics["transaction_date"] = pd.to_datetime(df_analytics["transaction_date"], errors="coerce")
+        df_analytics["transaction_type"] = df_analytics["transaction_type"].astype(str).str.strip().str.casefold()
+
+        # 3. Calculate headline metrics
+        income = df_analytics.loc[df_analytics["transaction_type"].eq("income"), "amount"].sum()
+        expenses = df_analytics.loc[df_analytics["transaction_type"].eq("expense"), "amount"].sum()
+        net_savings = income - expenses
+        savings_rate = (net_savings / income * 100) if income > 0 else 0.0
+
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Total Income", f"₹{income:,.2f}")
+        c2.metric("Total Expenses", f"₹{expenses:,.2f}")
+        c3.metric("Net Savings", f"₹{net_savings:,.2f}")
+        c4.metric("Savings Rate", f"{savings_rate:.1f}%")
+
+        st.divider()
+
+        # 4. Expenses by Category Chart
+        st.subheader("Expenses by Category")
+        expense_df = df_analytics[df_analytics["transaction_type"].eq("expense")]
+
+        if expense_df.empty:
+            st.info("No expense records found to generate category breakdown.")
+        else:
+            category_totals = (
+                expense_df.groupby("category", dropna=False)["amount"]
+                .sum()
+                .reset_index()
+                .sort_values("amount", ascending=False)
+            )
+
+            fig_cat = px.bar(
+                category_totals,
+                x="category",
+                y="amount",
+                title="Expenses by Category",
+                labels={"category": "Category", "amount": "Amount (INR)"},
+                color="category"
+            )
+            st.plotly_chart(fig_cat, use_container_width=True)
+
+        # 5. Monthly Cash Flow Trend Chart
+        st.subheader("Monthly Income vs Expenses")
+        
+        # Validating rows with real dates
+        valid_dates_df = df_analytics.dropna(subset=["transaction_date"]).copy()
+        
+        if valid_dates_df.empty:
+            st.info("No valid transaction dates available for monthly trends.")
+        else:
+            valid_dates_df["month"] = valid_dates_df["transaction_date"].dt.to_period("M").astype(str)
+            
+            monthly_df = (
+                valid_dates_df.groupby(["month", "transaction_type"])["amount"]
+                .sum()
+                .reset_index()
+            )
+
+            fig_monthly = px.bar(
+                monthly_df,
+                x="month",
+                y="amount",
+                color="transaction_type",
+                barmode="group",
+                title="Monthly Cash Flow Trends",
+                labels={"month": "Month", "amount": "Amount (INR)", "transaction_type": "Type"}
+            )
+            st.plotly_chart(fig_monthly, use_container_width=True)
+
+# =====================================================
+# SUSPICIOUS ACTIVITY MONITORING
+# =====================================================
+
+elif page == "Suspicious Activity Monitoring":
+
+    st.title("🔍 Suspicious Activity Monitoring")
+
+    st.write(
+        "Monitor your transaction history for "
+        "potentially repeated payments and unusual activity."
+    )
+
+    st.warning(
+        "These are preliminary warning indicators. "
+        "Matching transactions do not necessarily mean fraud."
+    )
+    
+    # -----------------------------------------
+    # DAILY TRANSACTION FREQUENCY MONITORING
+    # -----------------------------------------
+
+    st.divider()
+
+    st.subheader("Daily Transaction Frequency")
+
+    DAILY_ALERT_LIMIT = 5
+
+    st.write(
+        "Analyze how many transactions were recorded on each date."
+    )
+
+    daily_summary, frequency_alerts = analyze_daily_frequency(
+        transactions,
+        alert_limit=DAILY_ALERT_LIMIT
+    )
+
+    st.caption(
+        f"Demonstration rule: {DAILY_ALERT_LIMIT} or more "
+        "transactions on one date trigger a review alert."
+    )
+
+    if daily_summary.empty:
+
+        st.info(
+            "No transaction history is available for frequency analysis."
+        )
+
+    else:
+
+        # Show latest daily activity.
+        st.markdown("**Daily Activity Report**")
+
+        st.dataframe(
+            daily_summary[
+                [
+                    "transaction_date",
+                    "transaction_count",
+                    "expense_count",
+                    "income_count",
+                    "total_amount"
+                ]
+            ].head(10),
+            hide_index=True,
+            use_container_width=True
+        )
+
+        # Display frequency alerts.
+        st.markdown("**Frequency Alerts**")
+
+        if frequency_alerts.empty:
+
+            st.success(
+                "No date reached the configured high-frequency threshold."
+            )
+
+        else:
+
+            st.warning(
+                f"{len(frequency_alerts)} date(s) "
+                "require transaction-frequency review."
+            )
+
+            st.dataframe(
+                frequency_alerts[
+                    [
+                        "transaction_date",
+                        "transaction_count",
+                        "expense_count",
+                        "income_count",
+                        "total_amount"
+                    ]
+                ],
+                hide_index=True,
+                use_container_width=True
+            )
+
+            st.info(
+                "High transaction frequency does not necessarily "
+                "indicate fraud. Review the transaction details."
+            )
+
+
+    st.divider()
+
+    st.subheader("Duplicate Transaction Detection")
+
+    duplicates = find_possible_duplicates(transactions)
+
+    if duplicates.empty:
+
+        st.success(
+            "No matching duplicate transactions found."
+        )
+
+    else:
+
+        st.warning(
+            f"Found {len(duplicates)} transaction records "
+            "belonging to possible duplicate groups."
+        )
+
+        st.dataframe(
+            duplicates,
+            hide_index=True,
+            use_container_width=True
+        )
+
+        st.info(
+            "Review these transactions before taking any action. "
+            "The system does not automatically delete payments."
+        )
+    
+    # -----------------------------------------
+    # UNUSUAL SPENDING PATTERN DETECTION
+    # -----------------------------------------
+
+    st.divider()
+
+    st.subheader("Unusual Spending Pattern Detection")
+
+    st.write(
+        "Compare expenses with earlier transactions "
+        "in the same category."
+    )
+
+    st.caption(
+        "Analysis uses the previous 90 days and requires "
+        "at least five earlier transactions in the same category."
+    )
+
+    spending_report, spending_alerts = (
+        analyze_unusual_spending(
+            transactions,
+            lookback_days=90,
+            min_history=5,
+            robust_z_threshold=3.5,
+            fallback_multiplier=3.0
+        )
+    )
+
+    if spending_report.empty:
+
+        st.info(
+            "Not enough historical spending data yet. "
+            "Add at least five earlier expenses in the same "
+            "category to establish a spending baseline."
+        )
+
+    else:
+
+        st.markdown("**Spending Analysis Report**")
+
+        st.dataframe(
+            spending_report[
+                [
+                    "transaction_date",
+                    "description",
+                    "category",
+                    "amount",
+                    "history_count",
+                    "historical_median",
+                    "is_unusual"
+                ]
+            ],
+            hide_index=True,
+            use_container_width=True
+        )
+
+        st.markdown("**Unusual Spending Alerts**")
+
+        if spending_alerts.empty:
+
+            st.success(
+                "No unusually high expenses detected "
+                "against the available historical baselines."
+            )
+
+        else:
+
+            st.warning(
+                f"{len(spending_alerts)} potentially unusual "
+                "expense(s) require review."
+            )
+
+            st.dataframe(
+                spending_alerts[
+                    [
+                        "transaction_date",
+                        "description",
+                        "category",
+                        "amount",
+                        "historical_median",
+                        "robust_score",
+                        "reason"
+                    ]
+                ],
+                hide_index=True,
+                use_container_width=True
+            )
+
+        st.info(
+            "An unusual expense is not necessarily fraudulent. "
+            "This feature identifies statistical differences "
+            "from previous spending patterns."
+        )
+
+    st.divider()
+
+    st.subheader("Monitoring Summary")
+
+    total_records = len(transactions)
+
+    if total_records == 0:
+
+        st.info(
+            "Add some sample transactions to begin monitoring."
+        )
+
+    else:
+
+        col1, col2 = st.columns(2)
+
+        col1.metric(
+            "Transactions Monitored",
+            total_records
+        )
+
+        col2.metric(
+            "Possible Duplicate Records",
+            len(duplicates)
+        )
+
+# =====================================================
+# RISK MONITORING DASHBOARD
+# =====================================================
+
+elif page == "Risk Monitoring Dashboard":
+
+    st.title("🛡️ Risk Monitoring Dashboard")
+
+    st.write(
+        "A combined view of financial activity, "
+        "fraud assessments and suspicious patterns."
+    )
+
+    st.caption(
+        "Monitoring indicators are experimental and "
+        "should be reviewed before drawing conclusions."
+    )
+
+    # ---------------------------------------
+    # 1. CALCULATE MONITORING RESULTS
+    # ---------------------------------------
+
+    duplicates = find_possible_duplicates(transactions)
+
+    daily_summary, frequency_alerts = (
+        analyze_daily_frequency(
+            transactions,
+            alert_limit=5
+        )
+    )
+
+    spending_report, spending_alerts = (
+        analyze_unusual_spending(
+            transactions,
+            lookback_days=90,
+            min_history=5,
+            robust_z_threshold=3.5,
+            fallback_multiplier=3.0
+        )
+    )
+
+    fraud_history = get_fraud_assessments(limit=1000, user_id=user_id)
+
+    fraud_alert_count = sum(
+        int(item["fraud_flagged"])
+        for item in fraud_history
+    )
+
+    anomaly_alert_count = sum(
+        int(item["anomaly_flagged"] or 0)
+        for item in fraud_history
+    )
+
+    # ---------------------------------------
+    # 2. MAIN SUMMARY
+    # ---------------------------------------
+
+    st.subheader("Monitoring Overview")
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric(
+        "Transactions Recorded",
+        len(transactions)
+    )
+
+    col2.metric(
+        "Possible Duplicate Records",
+        len(duplicates)
+    )
+
+    col3.metric(
+        "Frequency Alerts",
+        len(frequency_alerts)
+    )
+
+    col4, col5, col6 = st.columns(3)
+
+    col4.metric(
+        "Unusual Spending Alerts",
+        len(spending_alerts)
+    )
+
+    col5.metric(
+        "Fraud Model Alerts",
+        fraud_alert_count
+    )
+
+    col6.metric(
+        "Anomaly Model Alerts",
+        anomaly_alert_count
+    )
+
+    st.divider()
+
+    # ---------------------------------------
+    # 3. DUPLICATE PAYMENT ALERTS
+    # ---------------------------------------
+
+    st.subheader("1. Duplicate Transaction Alerts")
+
+    if duplicates.empty:
+
+        st.success("No possible duplicates found.")
+
+    else:
+
+        st.warning(
+            f"{len(duplicates)} transaction records "
+            "belong to possible duplicate groups."
+        )
+
+        st.dataframe(
+            duplicates,
+            hide_index=True,
+            use_container_width=True
+        )
+
+    st.divider()
+
+    # ---------------------------------------
+    # 4. FREQUENCY ALERTS
+    # ---------------------------------------
+
+    st.subheader("2. Daily Frequency Alerts")
+
+    if frequency_alerts.empty:
+
+        st.success("No high-frequency dates detected.")
+
+    else:
+
+        st.warning(
+            f"{len(frequency_alerts)} date(s) require review."
+        )
+
+        st.dataframe(
+            frequency_alerts,
+            hide_index=True,
+            use_container_width=True
+        )
+
+    st.divider()
+
+    # ---------------------------------------
+    # 5. UNUSUAL SPENDING
+    # ---------------------------------------
+
+    st.subheader("3. Unusual Spending Alerts")
+
+    if spending_alerts.empty:
+
+        st.success(
+            "No unusual spending alerts found."
+        )
+
+    else:
+
+        st.warning(
+            f"{len(spending_alerts)} expense(s) require review."
+        )
+
+        st.dataframe(
+            spending_alerts[
+                [
+                    "transaction_date",
+                    "description",
+                    "category",
+                    "amount",
+                    "historical_median",
+                    "reason"
+                ]
+            ],
+            hide_index=True,
+            use_container_width=True
+        )
+
+    st.divider()
+
+    # ---------------------------------------
+    # 6. FRAUD ASSESSMENT HISTORY
+    # ---------------------------------------
+
+    st.subheader("4. AI Fraud Assessment History")
+
+    if not fraud_history:
+
+        st.info(
+            "No fraud assessments saved yet. "
+            "Open Fraud Intelligence Center and analyze "
+            "a sample transaction to populate this section."
+        )
+
+    else:
+
+        fraud_df = pd.DataFrame(fraud_history)
+
+        fraud_df["fraud_result"] = fraud_df[
+            "fraud_flagged"
+        ].map({
+            1: "Review required",
+            0: "Below threshold"
+        })
+
+        fraud_df["anomaly_result"] = fraud_df[
+            "anomaly_flagged"
+        ].map({
+            1: "Unusual",
+            0: "No alert"
+        }).fillna("Unavailable")
+
+        fraud_df["fraud_score"] = (
+            fraud_df["fraud_score"] * 100
+        ).map(lambda value: f"{value:.2f}%")
+
+        st.dataframe(
+            fraud_df[
+                [
+                    "id",
+                    "created_at",
+                    "transaction_type",
+                    "amount",
+                    "fraud_score",
+                    "fraud_result",
+                    "anomaly_result"
+                ]
+            ],
+            hide_index=True,
+            use_container_width=True
+        )
+
+        st.caption(
+            "Showing the most recent 1,000 saved assessments."
+        )
+
+    st.divider()
+
+    st.subheader("Monitoring Information")
+
+    st.info(
+        "Duplicate detection, transaction frequency and unusual "
+        "spending are based on user-entered transactions. "
+        "Fraud assessments come from the separate PaySim-based "
+        "demonstration. These results should not be treated as "
+        "confirmed fraud or financial advice."
+    )
+elif page == "Scam Awareness":
+    st.subheader("Scam Awareness Assistant")
+    st.write(
+        "Paste a suspicious SMS, email, or chat message to highlight common warning signs. "
+        "Do **not** paste real OTPs, UPI/card PINs, passwords, or CVVs."
+    )
+
+    sample_message = st.text_area(
+        "Paste a suspicious message",
+        height=140,
+        placeholder="Example: Your KYC is expired. Click http://example.com immediately or your account will be blocked...",
+    )
+
+    if st.button("Check warning signs", type="primary"):
+        result = analyze_scam_message(sample_message)
+        st.markdown(f"**Assessment:** {result['risk_level']}")
+
+        if result["warnings"]:
+            for warning in result["warnings"]:
+                st.warning(f"**{warning}:** {result['explanations'][warning]}")
+        else:
+            st.info("No common keyword or link patterns matched in this text.")
+
+        st.caption(result["disclaimer"])
+# =====================================================
+# 15. FOOTER
+# =====================================================
+
+st.divider()
+
+st.caption(
+    "FinGuard AI | AI-Powered Personal Finance Management "
+    "and Transaction Risk Monitoring"
+)

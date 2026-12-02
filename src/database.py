@@ -1,0 +1,607 @@
+
+import sqlite3
+from pathlib import Path
+from datetime import date
+from math import isfinite
+
+
+# --------------------------------
+# 1. DATABASE LOCATION
+# --------------------------------
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+DATA_DIR = BASE_DIR / "data"
+
+DB_PATH = DATA_DIR / "finguard.db"
+
+
+# --------------------------------
+# 2. DATABASE CONNECTION
+# --------------------------------
+
+def get_connection():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+    connection = sqlite3.connect(DB_PATH)
+
+    # Return rows in dictionary-like format.
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
+
+
+# --------------------------------
+# 3. CREATE DATABASE TABLE
+# --------------------------------
+
+def initialize_db():
+
+    create_users_table()
+
+    connection = get_connection()
+
+    try:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS transactions (
+
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+                user_id INTEGER,
+
+                transaction_date TEXT NOT NULL,
+
+                description TEXT NOT NULL,
+
+                amount REAL NOT NULL CHECK(amount > 0),
+
+                transaction_type TEXT NOT NULL
+                    CHECK(transaction_type IN ('income', 'expense')),
+
+                category TEXT NOT NULL DEFAULT 'Uncategorized',
+
+                payment_method TEXT,
+
+                notes TEXT,
+
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+
+                FOREIGN KEY (user_id) REFERENCES users(id)
+            )
+        """)
+
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS fraud_assessments (
+
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+                user_id INTEGER,
+
+                transaction_type TEXT NOT NULL,
+
+                amount REAL NOT NULL,
+
+                fraud_score REAL NOT NULL,
+
+                fraud_threshold REAL NOT NULL,
+
+                fraud_flagged INTEGER NOT NULL,
+
+                anomaly_score REAL,
+
+                anomaly_threshold REAL,
+
+                anomaly_flagged INTEGER,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+
+                FOREIGN KEY (user_id) REFERENCES users(id)
+
+            )
+        """)
+
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_transaction_date
+            ON transactions(transaction_date)
+        """)
+
+        connection.commit()
+
+    finally:
+        connection.close()
+
+    add_user_id_columns()
+    create_user_indexes()
+
+# --------------------------------
+# 4. INSERT A TRANSACTION
+# --------------------------------
+
+def add_transaction(
+    transaction_date,
+    description,
+    amount,
+    transaction_type,
+    category="Uncategorized",
+    payment_method=None,
+    notes=None
+):
+
+    description = description.strip()
+    transaction_type = transaction_type.strip().lower()
+    category = category.strip()
+
+    if not description:
+        raise ValueError("Description cannot be empty.")
+
+    if not category:
+        category = "Uncategorized"
+
+    date.fromisoformat(transaction_date)
+
+    amount = float(amount)
+
+    if not isfinite(amount) or amount <= 0:
+        raise ValueError("Amount must be a positive number.")
+
+    if transaction_type not in ("income", "expense"):
+        raise ValueError("Type must be income or expense.")
+
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute(
+            """
+            INSERT INTO transactions (
+                transaction_date,
+                description,
+                amount,
+                transaction_type,
+                category,
+                payment_method,
+                notes
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                transaction_date,
+                description,
+                amount,
+                transaction_type,
+                category,
+                payment_method,
+                notes
+            )
+        )
+
+        connection.commit()
+
+        return cursor.lastrowid
+
+    finally:
+        connection.close()
+
+
+# --------------------------------
+# 5. GET ALL TRANSACTIONS
+# --------------------------------
+
+def get_transactions():
+
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute("""
+            SELECT *
+            FROM transactions
+            ORDER BY transaction_date DESC, id DESC
+        """)
+
+        return [dict(row) for row in cursor.fetchall()]
+
+    finally:
+        connection.close()
+
+
+# --------------------------------
+# 6. DELETE A TRANSACTION
+# --------------------------------
+
+def delete_transaction(transaction_id):
+
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute(
+            "DELETE FROM transactions WHERE id = ?",
+            (transaction_id,)
+        )
+
+        connection.commit()
+
+        return cursor.rowcount > 0
+
+    finally:
+        connection.close()
+
+
+# --------------------------------
+# 7. RUN DATABASE INITIALIZATION
+# --------------------------------
+
+if __name__ == "__main__":
+
+    initialize_db()
+
+    print("FinGuard AI database initialized!")
+    print("Database location:", DB_PATH)
+
+def add_fraud_assessment(
+    transaction_type,
+    amount,
+    fraud_score,
+    fraud_threshold,
+    fraud_flagged,
+    anomaly_score=None,
+    anomaly_threshold=None,
+    anomaly_flagged=None
+):
+    transaction_type = transaction_type.strip().upper()
+
+    if transaction_type not in ("TRANSFER", "CASH_OUT"):
+        raise ValueError("Invalid transaction type.")
+
+    amount = float(amount)
+    fraud_score = float(fraud_score)
+    fraud_threshold = float(fraud_threshold)
+
+    if not all(isfinite(x) for x in (
+        amount, fraud_score, fraud_threshold
+    )):
+        raise ValueError("Invalid assessment values.")
+
+    if amount <= 0:
+        raise ValueError("Amount must be positive.")
+
+    if not 0 <= fraud_score <= 1:
+        raise ValueError("Invalid fraud model score.")
+
+    if not 0 <= fraud_threshold <= 1:
+        raise ValueError("Invalid fraud threshold.")
+
+    if anomaly_score is not None:
+
+        anomaly_score = float(anomaly_score)
+        anomaly_threshold = float(anomaly_threshold)
+
+        if not all(isfinite(x) for x in (
+            anomaly_score, anomaly_threshold
+        )):
+            raise ValueError("Invalid anomaly assessment.")
+
+        if anomaly_flagged is None:
+            raise ValueError("Anomaly result is required.")
+
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute(
+            """
+            INSERT INTO fraud_assessments (
+                transaction_type,
+                amount,
+                fraud_score,
+                fraud_threshold,
+                fraud_flagged,
+                anomaly_score,
+                anomaly_threshold,
+                anomaly_flagged
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                transaction_type,
+                amount,
+                fraud_score,
+                fraud_threshold,
+                int(bool(fraud_flagged)),
+                anomaly_score,
+                anomaly_threshold,
+                (
+                    int(bool(anomaly_flagged))
+                    if anomaly_flagged is not None
+                    else None
+                )
+            )
+        )
+
+        connection.commit()
+        return cursor.lastrowid
+
+    finally:
+        connection.close()
+
+
+def get_fraud_assessments(limit=100, user_id=None):
+
+    limit = int(limit)
+
+    if limit < 1:
+        raise ValueError("Limit must be positive.")
+
+    connection = get_connection()
+
+    try:
+        if user_id is None:
+            cursor = connection.execute(
+                """
+                SELECT *
+                FROM fraud_assessments
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit,)
+            )
+        else:
+            cursor = connection.execute(
+                """
+                SELECT *
+                FROM fraud_assessments
+                WHERE user_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (user_id, limit)
+            )
+
+        return [dict(row) for row in cursor.fetchall()]
+
+    finally:
+        connection.close()
+
+# --------------------------------
+# USER AUTHENTICATION DATABASE
+# --------------------------------
+
+def create_users_table():
+    connection = get_connection()
+
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            google_sub TEXT UNIQUE NOT NULL,
+            email TEXT NOT NULL,
+            name TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    connection.commit()
+    connection.close()
+
+
+def get_or_create_user(google_sub, email, name):
+    connection = get_connection()
+
+    connection.execute("""
+        INSERT INTO users (google_sub, email, name)
+        VALUES (?, ?, ?)
+        ON CONFLICT(google_sub)
+        DO UPDATE SET
+            email = excluded.email,
+            name = excluded.name
+    """, (google_sub, email, name))
+
+    connection.commit()
+
+    user = connection.execute("""
+        SELECT id FROM users
+        WHERE google_sub = ?
+    """, (google_sub,)).fetchone()
+
+    connection.close()
+
+    return user["id"]
+def add_user_id_columns():
+    connection = get_connection()
+
+    for table in ("transactions", "fraud_assessments"):
+        columns = connection.execute(
+            f"PRAGMA table_info({table})"
+        ).fetchall()
+
+        column_names = [column["name"] for column in columns]
+
+        if "user_id" not in column_names:
+            connection.execute(
+                f"ALTER TABLE {table} ADD COLUMN user_id INTEGER REFERENCES users(id)"
+            )
+
+    connection.commit()
+    connection.close()
+def create_user_indexes():
+    connection = get_connection()
+
+    connection.execute("""
+        CREATE INDEX IF NOT EXISTS
+        idx_transactions_user_date
+        ON transactions(user_id, transaction_date)
+    """)
+
+    connection.execute("""
+        CREATE INDEX IF NOT EXISTS
+        idx_fraud_user_date
+        ON fraud_assessments(user_id, created_at)
+    """)
+
+    connection.commit()
+    connection.close()
+def add_transaction_for_user(
+    user_id,
+    transaction_date,
+    description,
+    amount,
+    transaction_type,
+    category="Uncategorized",
+    payment_method=None,
+    notes=None
+):
+    amount = float(amount)
+
+    if not isfinite(amount) or amount <= 0:
+        raise ValueError("Amount must be a positive finite number.")
+
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute("""
+            INSERT INTO transactions (
+                user_id,
+                transaction_date,
+                description,
+                amount,
+                transaction_type,
+                category,
+                payment_method,
+                notes
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            user_id,
+            transaction_date,
+            description,
+            amount,
+            transaction_type,
+            category,
+            payment_method,
+            notes
+        ))
+
+        connection.commit()
+        return cursor.lastrowid
+
+    finally:
+        connection.close()
+def get_transactions_for_user(user_id):
+    connection = get_connection()
+
+    try:
+        rows = connection.execute("""
+            SELECT *
+            FROM transactions
+            WHERE user_id = ?
+            ORDER BY transaction_date DESC, id DESC
+        """, (user_id,)).fetchall()
+
+        return [dict(row) for row in rows]
+
+    finally:
+        connection.close()
+def delete_transaction_for_user(user_id, transaction_id):
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute("""
+            DELETE FROM transactions
+            WHERE id = ? AND user_id = ?
+        """, (transaction_id, user_id))
+
+        connection.commit()
+        return cursor.rowcount > 0
+
+    finally:
+        connection.close()
+def update_transaction_for_user(
+    user_id,
+    transaction_id,
+    transaction_date,
+    description,
+    amount,
+    transaction_type,
+    category,
+    payment_method,
+    notes
+):
+    amount = float(amount)
+
+    if not isfinite(amount) or amount <= 0:
+        raise ValueError("Amount must be a positive finite number.")
+
+    connection = get_connection()
+    transaction_type = str(transaction_type).strip().lower()
+    try:
+        cursor = connection.execute("""
+            UPDATE transactions
+            SET
+                transaction_date = ?,
+                description = ?,
+                amount = ?,
+                transaction_type = ?,
+                category = ?,
+                payment_method = ?,
+                notes = ?
+            WHERE id = ? AND user_id = ?
+        """, (
+            transaction_date,
+            description,
+            amount,
+            transaction_type,
+            category,
+            payment_method,
+            notes,
+            transaction_id,
+            user_id
+        ))
+
+        connection.commit()
+        return cursor.rowcount > 0
+
+    finally:
+        connection.close()
+def save_fraud_assessment_for_user(
+    user_id,
+    transaction_type,
+    amount,
+    fraud_score,
+    fraud_threshold,
+    fraud_flagged,
+    anomaly_score=None,
+    anomaly_threshold=None,
+    anomaly_flagged=None
+):
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute("""
+            INSERT INTO fraud_assessments (
+                user_id,
+                transaction_type,
+                amount,
+                fraud_score,
+                fraud_threshold,
+                fraud_flagged,
+                anomaly_score,
+                anomaly_threshold,
+                anomaly_flagged
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            user_id,
+            transaction_type,
+            amount,
+            fraud_score,
+            fraud_threshold,
+            int(bool(fraud_flagged)),
+            anomaly_score,
+            anomaly_threshold,
+            (
+                int(bool(anomaly_flagged))
+                if anomaly_flagged is not None
+                else None
+            )
+        ))
+
+        connection.commit()
+        return cursor.lastrowid
+
+    finally:
+        connection.close()
