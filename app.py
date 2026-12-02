@@ -154,7 +154,86 @@ st.set_page_config(
     page_icon="🛡️",
     layout="wide"
 )
+st.markdown("""
+<style>
+/* App & Sidebar Canvas */
+.stApp {
+    background-color: #06090F;
+    color: #F1F5F9;
+}
+[data-testid="stSidebar"] {
+    background-color: #0A0E17;
+    border-right: 1px solid #1C2434;
+}
 
+/* Dashboard Cards */
+.fg-card {
+    background-color: #0D121D;
+    border: 1px solid #1C2434;
+    border-radius: 16px;
+    padding: 20px 22px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    transition: transform 0.18s ease, border-color 0.18s ease;
+}
+.fg-card:hover {
+    transform: translateY(-2px);
+    border-color: #2B3952;
+}
+
+/* Featured Mint-Emerald KPI Card (Net Balance / Worth) */
+.fg-card-hero {
+    background: linear-gradient(135deg, #10E88A 0%, #05B869 100%);
+    color: #04130C;
+    border-radius: 16px;
+    padding: 20px 22px;
+    box-shadow: 0 10px 28px rgba(16, 232, 138, 0.22);
+}
+.fg-card-hero .fg-label {
+    color: #062818;
+    font-weight: 700;
+    font-size: 0.78rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+.fg-card-hero .fg-value {
+    color: #03150C;
+    font-weight: 800;
+    font-size: 2rem;
+    margin-top: 4px;
+}
+
+/* Standard KPI Typography */
+.fg-label {
+    color: #8A99B5;
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+.fg-value {
+    color: #F8FAFC;
+    font-size: 1.9rem;
+    font-weight: 700;
+    margin-top: 4px;
+}
+.fg-pos { color: #10E88A; font-size: 0.85rem; font-weight: 600; }
+.fg-neg { color: #F45B69; font-size: 0.85rem; font-weight: 600; }
+
+/* Primary Buttons */
+.stButton > button {
+    background: linear-gradient(135deg, #10E88A 0%, #06C170 100%);
+    color: #04130C;
+    font-weight: 700;
+    border: none;
+    border-radius: 10px;
+    padding: 0.55rem 1.25rem;
+}
+.stButton > button:hover {
+    filter: brightness(1.08);
+    color: #04130C;
+}
+</style>
+""", unsafe_allow_html=True)
 # =====================================================
 # GOOGLE AUTHENTICATION
 # =====================================================
@@ -249,7 +328,7 @@ if not st.user.is_logged_in:
         }
     </style>
     """, unsafe_allow_html=True)
-
+    
     # --- HERO SECTION ---
     st.markdown("""
     <div class="hero-box">

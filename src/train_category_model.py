@@ -1,6 +1,6 @@
 
 from pathlib import Path
-
+import re
 import pandas as pd
 import joblib
 
@@ -48,7 +48,14 @@ examples = {
         "food delivery",
         "fruit shop purchase",
         "snacks purchase",
-        "dinner at restaurant"
+        "dinner at restaurant","samosa", "dosa", "idli", "vada", "biryani", "chai", "tea", "coffee",
+        "pani puri", "chaat", "paratha", "roti", "thali", "poha", "upma",
+        "maggi", "noodles", "burger", "pizza", "sandwich", "shawarma", "momos",
+        "sweet", "sweets", "jalebi", "gulab jamun", "bakery", "cake", "pastry",
+        "juice", "lassi", "milkshake", "ice cream", "lunch", "dinner", "breakfast",
+        "snack", "snacks", "canteen", "tiffin", "mess", "restaurant", "cafe",
+        "hotel", "dhaba", "zomato", "swiggy", "dominos", "kfc", "mcdonalds",
+        "starbucks", "groceries", "grocery", "fruits", "vegetables", "milk"
     ],
 
     "Shopping": [
@@ -72,7 +79,8 @@ examples = {
     "sports goods purchase",
     "laptop purchase",
     "kitchen appliance purchase",
-    "retail store purchase"
+    "retail store purchase","amazon", "flipkart", "myntra", "ajio", "meesho", "clothes", "shirt",
+        "shoes", "mall", "dmart", "reliance trends"
     ],
 
     "Transportation": [
@@ -90,7 +98,9 @@ examples = {
         "toll payment",
         "bus pass renewal",
         "fuel station payment",
-        "cab booking"
+        "cab booking","uber", "ola", "rapido", "auto", "rickshaw", "cab", "taxi", "metro",
+        "bus", "train", "irctc", "flight", "petrol", "diesel", "fuel", "shell",
+        "hpcl", "bpcl", "indian oil", "parking", "toll", "fastag"
     ],
 
     "Bills": [
@@ -108,7 +118,9 @@ examples = {
         "internet subscription bill",
         "water connection bill",
         "electricity payment",
-        "monthly maintenance bill"
+        "House Rent", "Gas Cylinder", "LPG", "DTH Recharge", "Postpaid Bill","Pg fee", "House Rent", "Gas Cylinder", "LPG", "DTH Recharge", "Postpaid Bill","Pg fee",
+        "monthly maintenance bill","electricity", "bescom", "water bill", "wifi", "broadband", "jio",
+        "airtel", "vi", "bsnl", "recharge", "gas cylinder", "lpg", "rent", "emi"
     ],
 
     "Education": [
@@ -151,7 +163,8 @@ examples = {
         "pharmacy receipt",
         "medicine shop bill",
         "healthcare payment",
-        "prescribed tablets"
+        "prescribed tablets","pharmacy", "medical", "medicine", "apollo", "medplus", "doctor",
+        "hospital", "clinic", "gym", "protein", "lab test"
     ],
 
     "Entertainment": [
@@ -169,7 +182,8 @@ examples = {
         "music app subscription",
         "theme park ticket",
         "movie booking",
-        "game purchase"
+        "game purchase","movie", "bookmyshow", "pvr", "inox", "netflix", "spotify", "prime video",
+        "hotstar", "youtube premium", "game"
     ],
 
     "Salary": [
@@ -235,7 +249,19 @@ examples = {
         "maintenance service"
     ]
 }
+def smart_categorize(description: str, ml_predict_fn=None) -> str:
+    text = re.sub(r"[^a-z0-9\s]", " ", description.lower()).strip()
+    tokens = set(text.split())
 
+    for category, keywords in examples.items():
+        for kw in keywords:
+            if (" " in kw and kw in text) or (kw in tokens):
+                return category
+
+    if ml_predict_fn is not None:
+        return ml_predict_fn(description)
+
+    return "Uncategorized"
 
 # ---------------------------------------
 # 3. CONVERT EXAMPLES INTO DATAFRAME
