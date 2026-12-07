@@ -1015,7 +1015,7 @@ net_balance = total_income - total_expenses
 if page == "Overview":
     first_name_parts = str(google_name).strip().split()
     first_name = html.escape(first_name_parts[0] if first_name_parts else "there")
-    heading_col, range_col = st.columns([3.4, 1.6])
+    heading_col, range_col = st.columns([2.1, 3.1])
     with heading_col:
         st.markdown(
             f'<div class="dashboard-greeting">Good morning, {first_name} 👋</div>'
@@ -1025,18 +1025,49 @@ if page == "Overview":
     with range_col:
         selected_range = st.radio(
             "Dashboard time range",
-            ["1M", "3M", "1Y"],
-            index=1,
+            ["1W", "1M", "3M", "1Y", "T", "Custom"],
+            index=2,
             horizontal=True,
             label_visibility="collapsed",
+            help="T shows all recorded transactions. Custom lets you choose From and To dates.",
             key="dashboard_time_range",
         )
 
-    range_months = {"1M": 1, "3M": 3, "1Y": 12}
-    range_start = pd.Timestamp(date.today()).normalize() - pd.DateOffset(
-        months=range_months[selected_range]
-    )
-    range_end = pd.Timestamp(date.today()).normalize() + pd.Timedelta(days=1)
+    today = pd.Timestamp(date.today()).normalize()
+    custom_range_valid = True
+    if selected_range == "Custom":
+        from_col, to_col = st.columns(2)
+        with from_col:
+            from_date = st.date_input(
+                "From",
+                value=(today - pd.Timedelta(days=30)).date(),
+                key="dashboard_from_date",
+            )
+        with to_col:
+            to_date = st.date_input(
+                "To",
+                value=today.date(),
+                key="dashboard_to_date",
+            )
+        custom_range_valid = from_date <= to_date
+        if not custom_range_valid:
+            st.error("The From date must be on or before the To date.")
+        range_start = pd.Timestamp(from_date).normalize()
+        range_end = pd.Timestamp(to_date).normalize() + pd.Timedelta(days=1)
+        range_caption = f"{from_date:%b %d, %Y} – {to_date:%b %d, %Y}"
+    elif selected_range == "T":
+        range_start = pd.Timestamp("1900-01-01")
+        range_end = today + pd.Timedelta(days=1)
+        range_caption = "All time"
+    elif selected_range == "1W":
+        range_start = today - pd.Timedelta(days=6)
+        range_end = today + pd.Timedelta(days=1)
+        range_caption = "Last 1W"
+    else:
+        range_months = {"1M": 1, "3M": 3, "1Y": 12}
+        range_start = today - pd.DateOffset(months=range_months[selected_range])
+        range_end = today + pd.Timedelta(days=1)
+        range_caption = f"Last {selected_range}"
 
     chart_df = df.copy()
     if not chart_df.empty:
@@ -1049,10 +1080,13 @@ if page == "Overview":
         chart_df["transaction_type"] = (
             chart_df["transaction_type"].astype(str).str.strip().str.casefold()
         )
-        period_df = chart_df.loc[
-            chart_df["transaction_date"].ge(range_start)
-            & chart_df["transaction_date"].lt(range_end)
-        ].copy()
+        if custom_range_valid:
+            period_df = chart_df.loc[
+                chart_df["transaction_date"].ge(range_start)
+                & chart_df["transaction_date"].lt(range_end)
+            ].copy()
+        else:
+            period_df = chart_df.iloc[0:0].copy()
     else:
         period_df = chart_df.copy()
 
@@ -1092,12 +1126,17 @@ if page == "Overview":
     with chart_col:
         with st.container(border=True):
             st.subheader("💸 Cash Flow Overview")
-            st.caption(f"Income vs expenses · last {selected_range}")
+            st.caption(f"Income vs expenses · {range_caption}")
             valid_period = period_df.dropna(subset=["transaction_date"])
             if valid_period.empty:
                 st.info("Add transactions in this period to see your cash flow.")
             else:
-                group_frequency = {"1M": "D", "3M": "W-MON", "1Y": "MS"}[selected_range]
+                period_days = max((range_end - range_start).days, 1)
+                group_frequency = (
+                    "D" if period_days <= 40
+                    else "W-MON" if period_days <= 180
+                    else "MS"
+                )
                 grouped_flow = (
                     valid_period.groupby(
                         [
@@ -1137,7 +1176,7 @@ if page == "Overview":
     with spending_col:
         with st.container(border=True):
             st.subheader("🎨 Spending")
-            st.caption(f"By category · {selected_range}")
+            st.caption(f"By category · {range_caption}")
             expense_df = period_df.loc[
                 period_df["transaction_type"].eq("expense")
             ] if not period_df.empty else period_df
@@ -1514,6 +1553,10 @@ elif page == "Transaction History":
         display_df["amount"] = display_df["amount"].map(
             lambda value: f"₹{value:,.2f}"
         )
+        display_df["notes"] = display_df.get(
+            "notes",
+            pd.Series(index=display_df.index, dtype="object"),
+        ).fillna("")
 
         st.dataframe(
             display_df[
@@ -1524,7 +1567,8 @@ elif page == "Transaction History":
                     "amount",
                     "transaction_type",
                     "category",
-                    "payment_method"
+                    "payment_method",
+                    "notes",
                 ]
             ],
             hide_index=True,
