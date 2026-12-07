@@ -87,7 +87,7 @@ examples = {
         "telephone bill",
         "internet subscription bill",
         "water connection bill",
-        "electricity payment",
+        "electricity payment","pg fee",
         "House Rent", "Gas Cylinder", "LPG", "DTH Recharge", "Postpaid Bill","Pg fee", "House Rent", "Gas Cylinder", "LPG", "DTH Recharge", "Postpaid Bill","Pg fee",
         "monthly maintenance bill","electricity", "bescom", "water bill", "wifi", "broadband", "jio",
         "airtel", "vi", "bsnl", "recharge", "gas cylinder", "lpg", "rent", "emi"
