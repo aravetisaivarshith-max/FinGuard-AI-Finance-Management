@@ -8,6 +8,7 @@ import joblib
 import plotly.express as px
 from src.database import get_or_create_user
 from src.category_rules import smart_categorize
+from src.goal_notifications import evaluate_goal_notifications
 from src.activity_monitor import (
     find_possible_duplicates,
     analyze_daily_frequency,
@@ -22,7 +23,6 @@ from src.database import (
     get_transactions_for_user,
     add_savings_goal_for_user,
     get_savings_goals_for_user,
-    update_savings_goal_progress_for_user,
     update_transaction_for_user,
     delete_transaction_for_user,
     save_fraud_assessment_for_user,
@@ -743,6 +743,7 @@ section = st.sidebar.radio(
 if section == "📊 Dashboard":
     dashboard_pages = {
         "📈 Overview": "Overview",
+        "🎯 Goals": "Goals",
         "➕ Add Transactions": "Add Transaction",
         "🧾 Transaction History": "Transaction History",
     }
@@ -858,7 +859,22 @@ def style_plotly_figure(figure):
     return figure
 
 
-def render_transaction_csv_import(user_id):
+def get_email_settings():
+    try:
+        settings = st.secrets.get("email", {})
+    except Exception:
+        settings = {}
+    return {
+        "smtp_host": settings.get("smtp_host", ""),
+        "smtp_port": settings.get("smtp_port", 587),
+        "smtp_username": settings.get("smtp_username", ""),
+        "smtp_password": settings.get("smtp_password", ""),
+        "from_address": settings.get("from_address", ""),
+        "security": settings.get("security", "starttls"),
+    }
+
+
+def render_transaction_csv_import(user_id, recipient, smtp_settings):
     st.divider()
     st.subheader("📥 Import transactions from CSV")
     st.caption(
@@ -975,6 +991,7 @@ def render_transaction_csv_import(user_id):
             imported_count += 1
 
         st.success(f"Imported {imported_count} transaction(s).")
+        evaluate_goal_notifications(user_id, recipient, smtp_settings)
         st.rerun()
     except Exception as error:
         st.error(f"Could not import this CSV: {error}")
@@ -1006,6 +1023,13 @@ total_expenses = sum(
 )
 
 net_balance = total_income - total_expenses
+currency = lambda value: f"₹{float(value):,.0f}"
+email_settings = get_email_settings()
+goal_notification_state = evaluate_goal_notifications(
+    user_id,
+    google_email,
+    email_settings,
+)
 
 
 # =====================================================
@@ -1102,8 +1126,6 @@ if page == "Overview":
         (period_income - period_expenses) / period_income * 100
         if period_income > 0 else 0.0
     )
-    currency = lambda value: f"₹{float(value):,.0f}"
-
     metric_cards = [
         ("💎 NET WORTH", currency(net_balance), "All-time income less expenses", "net-worth"),
         (f"💵 INCOME · {selected_range}", currency(period_income), "Money received in this range", "income"),
@@ -1215,7 +1237,7 @@ if page == "Overview":
                 style_plotly_figure(spending_figure)
                 st.plotly_chart(spending_figure, use_container_width=True)
 
-    recent_col, goals_col = st.columns([1.05, 1])
+    recent_col, month_col = st.columns([1.05, 1])
     with recent_col:
         with st.container(border=True):
             st.subheader("🧾 Recent Transactions")
@@ -1265,97 +1287,174 @@ if page == "Overview":
                         unsafe_allow_html=True,
                     )
 
-    with goals_col:
+    with month_col:
         with st.container(border=True):
-            st.subheader("🎯 Savings Goals")
-            goals = get_savings_goals_for_user(user_id)
-            st.caption(f"{len(goals)} active goal{'s' if len(goals) != 1 else ''}")
+            st.subheader("📆 This Month")
+            st.caption("Based on transactions recorded in FinGuard")
+            balance_columns = st.columns(3)
+            balance_columns[0].metric(
+                "💵 Income", currency(goal_notification_state["monthly_income"])
+            )
+            balance_columns[1].metric(
+                "💸 Expenses", currency(goal_notification_state["monthly_expenses"])
+            )
+            balance_columns[2].metric(
+                "🟢 Available", currency(goal_notification_state["monthly_balance"])
+            )
+            if goal_notification_state["new_notifications"]:
+                for alert in goal_notification_state["new_notifications"]:
+                    st.warning(alert["message"])
+            if goal_notification_state["pending_email_count"]:
+                if goal_notification_state["email_configured"]:
+                    st.info("A goal email is queued and will be retried.")
+                else:
+                    st.info(
+                        "A goal alert is ready. Email delivery needs SMTP settings "
+                        "in the app's Streamlit secrets."
+                    )
 
-            with st.expander("＋ Add a savings goal", expanded=False):
-                with st.form("add_savings_goal_form", clear_on_submit=True):
-                    goal_name = st.text_input("Goal name", placeholder="New apartment")
-                    goal_icons = {
-                        "🏠 Home": "🏠",
-                        "✈️ Travel": "✈️",
-                        "🚗 Vehicle": "🚗",
-                        "📚 Education": "📚",
-                        "💼 Investment": "💼",
-                        "🎯 Other": "🎯",
-                    }
-                    goal_icon_label = st.selectbox("Goal type", list(goal_icons))
-                    target_amount = st.number_input(
-                        "Target amount (₹)", min_value=1.0, value=25000.0, step=500.0
-                    )
-                    has_due_date = st.checkbox("Set a target date")
-                    due_date_value = st.date_input(
-                        "Target date",
-                        value=(pd.Timestamp(date.today()) + pd.Timedelta(days=180)).date(),
-                    )
-                    create_goal = st.form_submit_button(
-                        "Create goal", type="primary", use_container_width=True
-                    )
-                if create_goal:
-                    try:
-                        add_savings_goal_for_user(
-                            user_id=user_id,
-                            name=goal_name,
-                            icon=goal_icons[goal_icon_label],
-                            target_amount=target_amount,
-                            current_amount=0,
-                            due_date=due_date_value.isoformat() if has_due_date else None,
-                        )
-                        st.success("Savings goal created.")
-                        st.rerun()
-                    except (TypeError, ValueError) as error:
-                        st.error(str(error))
+elif page == "Goals":
+    st.title("🎯 Goal-Based Plan")
+    st.write(
+        "Choose a monthly or yearly savings target. FinGuard checks your "
+        "recorded income and expenses as they change."
+    )
 
-            goal_colors = ["#10E88A", "#2F9BFF", "#B17BFF", "#FFC247", "#FB5D79"]
-            if not goals:
-                st.info("Create a goal and track your progress here.")
-            for goal_index, goal in enumerate(goals):
-                target = float(goal["target_amount"])
-                saved = float(goal["current_amount"])
-                progress = min(max(saved / target * 100, 0), 100) if target else 0
-                due_label = (
-                    f"Target {pd.to_datetime(goal['due_date']).strftime('%b %Y')}"
-                    if goal.get("due_date") else "No target date"
+    for alert in goal_notification_state["new_notifications"]:
+        st.warning(alert["message"])
+    if goal_notification_state["pending_email_count"]:
+        if goal_notification_state["email_configured"]:
+            st.info("Your goal email is queued and will be retried.")
+        else:
+            st.info(
+                "Your goal alert is saved. Add SMTP settings to Streamlit secrets "
+                "to deliver it to your verified sign-in email."
+            )
+
+    monthly_income = goal_notification_state["monthly_income"]
+    monthly_expenses = goal_notification_state["monthly_expenses"]
+    monthly_balance = goal_notification_state["monthly_balance"]
+    with st.container(border=True):
+        st.subheader("📊 This Month's Balance")
+        st.caption("Income and spending from transactions recorded this month")
+        balance_columns = st.columns(3)
+        balance_columns[0].metric("💵 Income", currency(monthly_income))
+        balance_columns[1].metric("💸 Expenses", currency(monthly_expenses))
+        balance_columns[2].metric("🟢 Available", currency(monthly_balance))
+
+    goals = get_savings_goals_for_user(user_id)
+    monthly_target_total = sum(
+        float(goal["target_amount"])
+        if goal["goal_period"] == "monthly"
+        else float(goal["target_amount"]) / 12
+        for goal in goals
+    )
+    annual_target_total = sum(
+        float(goal["target_amount"]) * 12
+        if goal["goal_period"] == "monthly"
+        else float(goal["target_amount"])
+        for goal in goals
+    )
+    total_columns = st.columns(2)
+    with total_columns[0]:
+        st.markdown(
+            '<div class="kpi-card income"><div class="kpi-label">🎯 TOTAL TO SAVE EACH MONTH</div>'
+            f'<div class="kpi-value">{currency(monthly_target_total)}</div>'
+            '<div class="kpi-note">Combined monthly pace for all goals</div></div>',
+            unsafe_allow_html=True,
+        )
+    with total_columns[1]:
+        st.markdown(
+            '<div class="kpi-card savings"><div class="kpi-label">🗓️ TOTAL TO SAVE EACH YEAR</div>'
+            f'<div class="kpi-value">{currency(annual_target_total)}</div>'
+            '<div class="kpi-note">Combined yearly target for all goals</div></div>',
+            unsafe_allow_html=True,
+        )
+
+    st.subheader("Your Goals")
+    with st.expander("＋ Add a goal", expanded=False):
+        goal_period_label = st.radio(
+            "Goal period",
+            ["Monthly", "Yearly"],
+            horizontal=True,
+            key="new_goal_period",
+        )
+        if goal_period_label == "Yearly":
+            st.caption("The yearly target is divided by 12 to calculate your monthly savings amount.")
+        with st.form("add_savings_goal_form", clear_on_submit=True):
+            goal_name = st.text_input("Goal name", placeholder="New laptop")
+            goal_icons = {
+                "🏠 Home": "🏠",
+                "✈️ Travel": "✈️",
+                "🚗 Vehicle": "🚗",
+                "📚 Education": "📚",
+                "💼 Investment": "💼",
+                "🎯 Other": "🎯",
+            }
+            goal_icon_label = st.selectbox("Goal icon", list(goal_icons))
+            target_amount = st.number_input(
+                "Amount to save for this period (₹)",
+                min_value=1.0,
+                value=120000.0 if goal_period_label == "Yearly" else 10000.0,
+                step=500.0,
+            )
+            create_goal = st.form_submit_button(
+                "Create goal", type="primary", use_container_width=True
+            )
+        if create_goal:
+            try:
+                add_savings_goal_for_user(
+                    user_id=user_id,
+                    name=goal_name,
+                    icon=goal_icons[goal_icon_label],
+                    goal_period=goal_period_label.casefold(),
+                    target_amount=target_amount,
                 )
-                color = goal_colors[goal_index % len(goal_colors)]
-                goal_name_safe = html.escape(str(goal["name"]))
-                goal_icon_safe = html.escape(str(goal.get("icon", "🎯")))
-                st.markdown(
-                    f'<div class="goal-row">'
-                    f'<div class="goal-row-head"><span class="goal-name">'
-                    f'{goal_icon_safe} {goal_name_safe}</span>'
-                    f'<span class="goal-amount">{currency(saved)} / {currency(target)}</span></div>'
-                    f'<div class="goal-track"><div class="goal-fill" '
-                    f'style="width:{progress:.1f}%;background:{color}"></div></div>'
-                    f'<div class="goal-caption">{progress:.0f}% complete · {due_label}</div>'
-                    f'</div>',
-                    unsafe_allow_html=True,
-                )
-                with st.expander(
-                    f"💸 Update progress · {goal['name']}", expanded=False
-                ):
-                    with st.form(f"update_goal_{goal['id']}"):
-                        saved_amount = st.number_input(
-                            "Amount saved so far (₹)",
-                            min_value=0.0,
-                            max_value=target,
-                            value=saved,
-                            step=100.0,
-                            key=f"goal_saved_{goal['id']}",
-                        )
-                        update_goal = st.form_submit_button("Save progress")
-                    if update_goal:
-                        try:
-                            update_savings_goal_progress_for_user(
-                                user_id, goal["id"], saved_amount
-                            )
-                            st.success("Goal progress updated.")
-                            st.rerun()
-                        except ValueError as error:
-                            st.error(str(error))
+                st.success(f"{goal_period_label} goal created.")
+                st.rerun()
+            except (TypeError, ValueError) as error:
+                st.error(str(error))
+
+    if not goals:
+        st.info("Add your first goal to see its monthly and yearly savings plan.")
+    else:
+        goal_colors = ["#10E88A", "#2F9BFF", "#B17BFF", "#FFC247", "#FB5D79"]
+        goal_columns = st.columns(2)
+        for goal_index, goal in enumerate(goals):
+            goal_period = str(goal["goal_period"]).casefold()
+            target = float(goal["target_amount"])
+            monthly_target = target / 12 if goal_period == "yearly" else target
+            annual_target = target if goal_period == "yearly" else target * 12
+            progress = min(max(monthly_balance / monthly_target * 100, 0), 100)
+            color = goal_colors[goal_index % len(goal_colors)]
+            goal_name_safe = html.escape(str(goal["name"]))
+            goal_icon_safe = html.escape(str(goal.get("icon", "🎯")))
+            period_name = "Yearly" if goal_period == "yearly" else "Monthly"
+            period_target = f"{currency(target)} / year" if goal_period == "yearly" else f"{currency(target)} / month"
+            with goal_columns[goal_index % 2]:
+                with st.container(border=True):
+                    st.markdown(
+                        f'<div class="goal-row-head"><span class="goal-name">'
+                        f'{goal_icon_safe} {goal_name_safe}</span>'
+                        f'<span class="goal-amount">{period_name}</span></div>',
+                        unsafe_allow_html=True,
+                    )
+                    st.caption(f"Goal: {period_target}")
+                    st.markdown(
+                        f'<div class="goal-row"><div class="goal-caption">'
+                        f'Monthly savings amount: <b>{currency(monthly_target)}</b><br>'
+                        f'Yearly savings amount: <b>{currency(annual_target)}</b><br>'
+                        f'Available this month: <b>{currency(max(monthly_balance, 0))}</b>'
+                        f'</div><div class="goal-track"><div class="goal-fill" '
+                        f'style="width:{progress:.1f}%;background:{color}"></div></div>'
+                        f'<div class="goal-caption">{progress:.0f}% of this month\'s target</div></div>',
+                        unsafe_allow_html=True,
+                    )
+                    spending_limit = max(monthly_income - monthly_target, 0)
+                    st.caption(
+                        f"Planned monthly spending: up to {currency(spending_limit)} "
+                        "to keep this savings pace."
+                    )
 # 12. ADD TRANSACTION PAGE
 # =====================================================
 
@@ -1506,6 +1605,12 @@ elif page == "Add Transaction":
                         f"Transaction #{transaction_id} saved successfully!"
                     )
 
+                    goal_notification_state = evaluate_goal_notifications(
+                        user_id, google_email, email_settings
+                    )
+                    for alert in goal_notification_state["new_notifications"]:
+                        st.warning(alert["message"])
+
                     if category_suggested:
                         st.info(f"Suggested category: {final_category}")
                         if model_confidence is not None:
@@ -1527,7 +1632,7 @@ elif page == "Add Transaction":
 
 
 # =====================================================
-    render_transaction_csv_import(user_id)
+    render_transaction_csv_import(user_id, google_email, email_settings)
 
 # 13. TRANSACTION HISTORY
 # =====================================================

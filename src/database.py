@@ -101,12 +101,40 @@ def initialize_db():
                 user_id INTEGER NOT NULL,
                 name TEXT NOT NULL,
                 icon TEXT NOT NULL DEFAULT '🎯',
+                goal_period TEXT NOT NULL DEFAULT 'monthly'
+                    CHECK(goal_period IN ('monthly', 'yearly')),
                 target_amount REAL NOT NULL CHECK(target_amount > 0),
                 current_amount REAL NOT NULL DEFAULT 0
                     CHECK(current_amount >= 0 AND current_amount <= target_amount),
                 due_date TEXT,
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+        """)
+
+        goal_columns = connection.execute(
+            "PRAGMA table_info(savings_goals)"
+        ).fetchall()
+        if "goal_period" not in [column["name"] for column in goal_columns]:
+            connection.execute(
+                "ALTER TABLE savings_goals "
+                "ADD COLUMN goal_period TEXT NOT NULL DEFAULT 'monthly'"
+            )
+
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS goal_notifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                goal_id INTEGER NOT NULL,
+                alert_type TEXT NOT NULL,
+                period_key TEXT NOT NULL,
+                message TEXT NOT NULL,
+                email_sent INTEGER NOT NULL DEFAULT 0,
+                email_attempted_at TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+                FOREIGN KEY (goal_id) REFERENCES savings_goals(id) ON DELETE CASCADE,
+                UNIQUE(user_id, goal_id, alert_type, period_key)
             )
         """)
 
@@ -511,11 +539,13 @@ def add_savings_goal_for_user(
     user_id,
     name,
     target_amount,
+    goal_period="monthly",
     current_amount=0,
     icon="🎯",
     due_date=None,
 ):
     name = str(name).strip()
+    goal_period = str(goal_period).strip().casefold()
     target_amount = float(target_amount)
     current_amount = float(current_amount)
 
@@ -523,6 +553,8 @@ def add_savings_goal_for_user(
         raise ValueError("Goal name cannot be empty.")
     if not isfinite(target_amount) or target_amount <= 0:
         raise ValueError("Target amount must be a positive number.")
+    if goal_period not in {"monthly", "yearly"}:
+        raise ValueError("Goal period must be monthly or yearly.")
     if not isfinite(current_amount) or current_amount < 0:
         raise ValueError("Current amount cannot be negative.")
     if current_amount > target_amount:
@@ -535,11 +567,20 @@ def add_savings_goal_for_user(
         cursor = connection.execute(
             """
             INSERT INTO savings_goals (
-                user_id, name, icon, target_amount, current_amount, due_date
+                user_id, name, icon, goal_period, target_amount,
+                current_amount, due_date
             )
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (user_id, name, icon, target_amount, current_amount, due_date),
+            (
+                user_id,
+                name,
+                icon,
+                goal_period,
+                target_amount,
+                current_amount,
+                due_date,
+            ),
         )
         connection.commit()
         return cursor.lastrowid
@@ -552,7 +593,7 @@ def get_savings_goals_for_user(user_id):
     try:
         rows = connection.execute(
             """
-            SELECT id, name, icon, target_amount, current_amount, due_date
+            SELECT id, name, icon, goal_period, target_amount, current_amount, due_date
             FROM savings_goals
             WHERE user_id = ?
             ORDER BY CASE WHEN due_date IS NULL THEN 1 ELSE 0 END, due_date, id
@@ -560,6 +601,117 @@ def get_savings_goals_for_user(user_id):
             (user_id,),
         ).fetchall()
         return [dict(row) for row in rows]
+    finally:
+        connection.close()
+
+
+def get_or_create_goal_notification_for_user(
+    user_id,
+    goal_id,
+    alert_type,
+    period_key,
+    message,
+):
+    connection = get_connection()
+    try:
+        cursor = connection.execute(
+            """
+            INSERT OR IGNORE INTO goal_notifications (
+                user_id, goal_id, alert_type, period_key, message
+            )
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (user_id, goal_id, alert_type, period_key, message),
+        )
+        connection.commit()
+        row = connection.execute(
+            """
+            SELECT id, user_id, goal_id, alert_type, period_key,
+                   message, email_sent, created_at
+            FROM goal_notifications
+            WHERE user_id = ? AND goal_id = ?
+              AND alert_type = ? AND period_key = ?
+            """,
+            (user_id, goal_id, alert_type, period_key),
+        ).fetchone()
+        if not row:
+            return None
+        notification = dict(row)
+        notification["created"] = cursor.rowcount > 0
+        return notification
+    finally:
+        connection.close()
+
+
+def get_pending_goal_notifications_for_user(user_id):
+    connection = get_connection()
+    try:
+        rows = connection.execute(
+            """
+            SELECT id, goal_id, alert_type, period_key, message,
+                   email_attempted_at, created_at
+            FROM goal_notifications
+            WHERE user_id = ? AND email_sent = 0
+            ORDER BY id
+            """,
+            (user_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        connection.close()
+
+
+def get_retryable_goal_notifications_for_user(user_id):
+    connection = get_connection()
+    try:
+        rows = connection.execute(
+            """
+            SELECT id, goal_id, alert_type, period_key, message,
+                   email_attempted_at, created_at
+            FROM goal_notifications
+            WHERE user_id = ? AND email_sent = 0
+              AND (
+                  email_attempted_at IS NULL
+                  OR datetime(email_attempted_at) <= datetime('now', '-1 hour')
+              )
+            ORDER BY id
+            """,
+            (user_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        connection.close()
+
+
+def mark_goal_notification_email_attempted(user_id, notification_id):
+    connection = get_connection()
+    try:
+        connection.execute(
+            """
+            UPDATE goal_notifications
+            SET email_attempted_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND user_id = ? AND email_sent = 0
+            """,
+            (notification_id, user_id),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def mark_goal_notification_email_sent(user_id, notification_id):
+    connection = get_connection()
+    try:
+        cursor = connection.execute(
+            """
+            UPDATE goal_notifications
+            SET email_sent = 1
+            WHERE id = ? AND user_id = ?
+            """,
+            (notification_id, user_id),
+        )
+        connection.commit()
+        return cursor.rowcount > 0
     finally:
         connection.close()
 
