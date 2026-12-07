@@ -4,6 +4,7 @@ from src.database import (
     get_savings_goals_for_user,
     get_transactions_for_user,
     get_or_create_goal_notification_for_user,
+    get_goal_notifications_for_user,
     get_pending_goal_notifications_for_user,
     get_retryable_goal_notifications_for_user,
     mark_goal_notification_email_attempted,
@@ -56,7 +57,7 @@ def evaluate_goal_notifications(user_id, recipient, smtp_settings, today=None):
                 created_notifications.append(notification)
 
         planned_spending = max(monthly_income - monthly_target, 0.0)
-        if monthly_income > 0 and monthly_expenses > planned_spending:
+        if monthly_expenses > planned_spending:
             message = (
                 f"Spending alert for '{goal_name}': this month's recorded "
                 f"expenses are ₹{monthly_expenses:,.2f}. That is above the "
@@ -95,6 +96,7 @@ def evaluate_goal_notifications(user_id, recipient, smtp_settings, today=None):
         "monthly_balance": monthly_balance,
         "monthly_period": period_key,
         "new_notifications": created_notifications,
+        "notifications": get_goal_notifications_for_user(user_id, period_key),
         "pending_email_count": len(get_pending_goal_notifications_for_user(user_id)),
         "emails_sent": sent_count,
         "email_configured": smtp_configured,

@@ -9,6 +9,7 @@ import plotly.express as px
 from src.database import get_or_create_user
 from src.category_rules import smart_categorize
 from src.goal_notifications import evaluate_goal_notifications
+from src.email_notifications import email_settings_ready, send_email_notification
 from src.activity_monitor import (
     find_possible_duplicates,
     analyze_daily_frequency,
@@ -874,6 +875,32 @@ def get_email_settings():
     }
 
 
+def render_goal_alerts(notification_state):
+    notifications = notification_state.get("notifications", [])
+    if notifications:
+        st.markdown("**Goal alerts this month**")
+        for alert in notifications:
+            st.warning(alert["message"])
+            if alert["email_sent"]:
+                st.caption("The email server accepted this alert message.")
+            elif notification_state["email_configured"]:
+                st.caption(
+                    "Email is pending. Check Manage app → Logs if it remains pending."
+                )
+            else:
+                st.caption(
+                    "Email is pending until SMTP settings are added to Streamlit Secrets."
+                )
+    elif notification_state["pending_email_count"]:
+        if notification_state["email_configured"]:
+            st.info("A goal email is queued and will be retried.")
+        else:
+            st.info(
+                "A goal alert is saved. Add SMTP settings in Streamlit Secrets "
+                "to send it to your sign-in email."
+            )
+
+
 def render_transaction_csv_import(user_id, recipient, smtp_settings):
     st.divider()
     st.subheader("📥 Import transactions from CSV")
@@ -1313,17 +1340,7 @@ if page == "Overview":
             balance_columns[2].metric(
                 "🟢 Available", currency(goal_notification_state["monthly_balance"])
             )
-            if goal_notification_state["new_notifications"]:
-                for alert in goal_notification_state["new_notifications"]:
-                    st.warning(alert["message"])
-            if goal_notification_state["pending_email_count"]:
-                if goal_notification_state["email_configured"]:
-                    st.info("A goal email is queued and will be retried.")
-                else:
-                    st.info(
-                        "A goal alert is ready. Email delivery needs SMTP settings "
-                        "in the app's Streamlit secrets."
-                    )
+            render_goal_alerts(goal_notification_state)
 
 elif page == "Goals":
     st.title("🎯 Goal-Based Plan")
@@ -1332,16 +1349,31 @@ elif page == "Goals":
         "recorded income and expenses as they change."
     )
 
-    for alert in goal_notification_state["new_notifications"]:
-        st.warning(alert["message"])
-    if goal_notification_state["pending_email_count"]:
-        if goal_notification_state["email_configured"]:
-            st.info("Your goal email is queued and will be retried.")
-        else:
+    render_goal_alerts(goal_notification_state)
+
+    with st.expander("Test goal email delivery", expanded=False):
+        st.caption(
+            f"This sends a test message to your signed-in address: {google_email}"
+        )
+        if not email_settings_ready(email_settings):
             st.info(
-                "Your goal alert is saved. Add SMTP settings to Streamlit secrets "
-                "to deliver it to your verified sign-in email."
+                "SMTP settings are incomplete. Add smtp_host, smtp_username, "
+                "and smtp_password in Streamlit Secrets first."
             )
+        elif st.button("Send test email", key="send_goal_email_test"):
+            sent = send_email_notification(
+                email_settings,
+                google_email,
+                "FinGuard AI email test",
+                "This test confirms the app can send goal notification emails.",
+            )
+            if sent:
+                st.success("The email server accepted the test message.")
+            else:
+                st.error(
+                    "The test email could not be sent. Check the SMTP settings "
+                    "and Manage app → Logs for the failure type."
+                )
 
     monthly_income = goal_notification_state["monthly_income"]
     monthly_expenses = goal_notification_state["monthly_expenses"]
@@ -1620,8 +1652,7 @@ elif page == "Add Transaction":
                     goal_notification_state = evaluate_goal_notifications(
                         user_id, google_email, email_settings
                     )
-                    for alert in goal_notification_state["new_notifications"]:
-                        st.warning(alert["message"])
+                    render_goal_alerts(goal_notification_state)
 
                     if category_suggested:
                         st.info(f"Suggested category: {final_category}")

@@ -1,6 +1,10 @@
 from email.message import EmailMessage
+import logging
 import smtplib
 import ssl
+
+
+logger = logging.getLogger(__name__)
 
 
 def email_settings_ready(settings):
@@ -43,5 +47,9 @@ def send_email_notification(settings, recipient, subject, body):
                 server.login(username, password)
                 server.send_message(message)
         return True
-    except (OSError, smtplib.SMTPException, ValueError):
+    except (OSError, smtplib.SMTPException, ValueError) as error:
+        logger.warning(
+            "SMTP email send failed (%s). Check the provider settings and credentials.",
+            type(error).__name__,
+        )
         return False

@@ -661,6 +661,24 @@ def get_pending_goal_notifications_for_user(user_id):
         connection.close()
 
 
+def get_goal_notifications_for_user(user_id, period_key):
+    connection = get_connection()
+    try:
+        rows = connection.execute(
+            """
+            SELECT id, goal_id, alert_type, period_key, message,
+                   email_sent, created_at
+            FROM goal_notifications
+            WHERE user_id = ? AND period_key = ?
+            ORDER BY id
+            """,
+            (user_id, period_key),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        connection.close()
+
+
 def get_retryable_goal_notifications_for_user(user_id):
     connection = get_connection()
     try:
