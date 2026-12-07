@@ -574,7 +574,11 @@ st.markdown("""
         margin-bottom: 14px;
     }
 
-    .dashboard-topbar {
+    [data-testid="stVerticalBlockBorderWrapper"] {
+        background: #0D121D;
+        border: 1px solid #1C2434;
+        border-radius: 16px;
+    }    .dashboard-topbar {
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -693,7 +697,11 @@ st.markdown("""
     .transaction-amount.expense { color: #FB5D79; }
     [data-testid="stSidebar"] [data-testid="stRadio"] label { color: #CBD5E1; }
     @media (max-width: 768px) {
-        .dashboard-topbar { align-items: flex-start; flex-direction: column; }
+        [data-testid="stVerticalBlockBorderWrapper"] {
+        background: #0D121D;
+        border: 1px solid #1C2434;
+        border-radius: 16px;
+    }    .dashboard-topbar { align-items: flex-start; flex-direction: column; }
         .dashboard-greeting { font-size: 1.35rem; }
         .kpi-card { min-height: 96px; padding: 14px; }
         .kpi-value { font-size: 1.35rem; }
@@ -1005,7 +1013,8 @@ net_balance = total_income - total_expenses
 # =====================================================
 
 if page == "Overview":
-    first_name = html.escape(str(google_name).split()[0])
+    first_name_parts = str(google_name).strip().split()
+    first_name = html.escape(first_name_parts[0] if first_name_parts else "there")
     heading_col, range_col = st.columns([3.4, 1.6])
     with heading_col:
         st.markdown(
@@ -1081,243 +1090,239 @@ if page == "Overview":
     st.write("")
     chart_col, spending_col = st.columns([1.8, 1])
     with chart_col:
-        st.markdown('<div class="finguard-card">', unsafe_allow_html=True)
-        st.subheader("💸 Cash Flow Overview")
-        st.caption(f"Income vs expenses · last {selected_range}")
-        valid_period = period_df.dropna(subset=["transaction_date"])
-        if valid_period.empty:
-            st.info("Add transactions in this period to see your cash flow.")
-        else:
-            group_frequency = {"1M": "D", "3M": "W-MON", "1Y": "MS"}[selected_range]
-            grouped_flow = (
-                valid_period.groupby(
-                    [
-                        pd.Grouper(key="transaction_date", freq=group_frequency),
-                        "transaction_type",
-                    ]
-                )["amount"]
-                .sum()
-                .reset_index()
-            )
-            cash_flow_figure = px.line(
-                grouped_flow,
-                x="transaction_date",
-                y="amount",
-                color="transaction_type",
-                markers=True,
-                line_shape="spline",
-                color_discrete_map={
-                    "income": "#10E88A",
-                    "expense": "#FB5D79",
-                },
-                labels={
-                    "transaction_date": "Date",
-                    "amount": "Amount (₹)",
-                    "transaction_type": "",
-                },
-            )
-            cash_flow_figure.update_traces(line=dict(width=3), marker=dict(size=6))
-            cash_flow_figure.update_layout(
-                height=330,
-                margin=dict(l=8, r=8, t=12, b=8),
-                hovermode="x unified",
-            )
-            style_plotly_figure(cash_flow_figure)
-            st.plotly_chart(cash_flow_figure, use_container_width=True)
-        st.markdown('</div>', unsafe_allow_html=True)
+        with st.container(border=True):
+            st.subheader("💸 Cash Flow Overview")
+            st.caption(f"Income vs expenses · last {selected_range}")
+            valid_period = period_df.dropna(subset=["transaction_date"])
+            if valid_period.empty:
+                st.info("Add transactions in this period to see your cash flow.")
+            else:
+                group_frequency = {"1M": "D", "3M": "W-MON", "1Y": "MS"}[selected_range]
+                grouped_flow = (
+                    valid_period.groupby(
+                        [
+                            pd.Grouper(key="transaction_date", freq=group_frequency),
+                            "transaction_type",
+                        ]
+                    )["amount"]
+                    .sum()
+                    .reset_index()
+                )
+                cash_flow_figure = px.line(
+                    grouped_flow,
+                    x="transaction_date",
+                    y="amount",
+                    color="transaction_type",
+                    markers=True,
+                    line_shape="spline",
+                    color_discrete_map={
+                        "income": "#10E88A",
+                        "expense": "#FB5D79",
+                    },
+                    labels={
+                        "transaction_date": "Date",
+                        "amount": "Amount (₹)",
+                        "transaction_type": "",
+                    },
+                )
+                cash_flow_figure.update_traces(line=dict(width=3), marker=dict(size=6))
+                cash_flow_figure.update_layout(
+                    height=330,
+                    margin=dict(l=8, r=8, t=12, b=8),
+                    hovermode="x unified",
+                )
+                style_plotly_figure(cash_flow_figure)
+                st.plotly_chart(cash_flow_figure, use_container_width=True)
 
     with spending_col:
-        st.markdown('<div class="finguard-card">', unsafe_allow_html=True)
-        st.subheader("🎨 Spending")
-        st.caption(f"By category · {selected_range}")
-        expense_df = period_df.loc[
-            period_df["transaction_type"].eq("expense")
-        ] if not period_df.empty else period_df
-        if expense_df.empty:
-            st.info("Add expenses to see your category breakdown.")
-        else:
-            category_totals = (
-                expense_df.groupby("category", dropna=False)["amount"]
-                .sum()
-                .reset_index()
-                .sort_values("amount", ascending=False)
-            )
-            spending_figure = px.pie(
-                category_totals,
-                names="category",
-                values="amount",
-                hole=0.66,
-                color_discrete_sequence=[
-                    "#2F9BFF", "#10E88A", "#B17BFF", "#FFC247",
-                    "#FB5D79", "#3FD4D0", "#6C7CFF", "#55CFA0",
-                ],
-            )
-            spending_figure.update_layout(
-                height=290,
-                margin=dict(l=4, r=4, t=6, b=4),
-                showlegend=True,
-                legend=dict(orientation="h", y=-0.08),
-            )
-            spending_figure.add_annotation(
-                text=f"<b>{currency(period_expenses)}</b><br><sup>total spent</sup>",
-                x=0.5,
-                y=0.5,
-                showarrow=False,
-                font=dict(size=15, color="#F8FAFC"),
-            )
-            style_plotly_figure(spending_figure)
-            st.plotly_chart(spending_figure, use_container_width=True)
-        st.markdown('</div>', unsafe_allow_html=True)
+        with st.container(border=True):
+            st.subheader("🎨 Spending")
+            st.caption(f"By category · {selected_range}")
+            expense_df = period_df.loc[
+                period_df["transaction_type"].eq("expense")
+            ] if not period_df.empty else period_df
+            if expense_df.empty:
+                st.info("Add expenses to see your category breakdown.")
+            else:
+                category_totals = (
+                    expense_df.groupby("category", dropna=False)["amount"]
+                    .sum()
+                    .reset_index()
+                    .sort_values("amount", ascending=False)
+                )
+                spending_figure = px.pie(
+                    category_totals,
+                    names="category",
+                    values="amount",
+                    hole=0.66,
+                    color_discrete_sequence=[
+                        "#2F9BFF", "#10E88A", "#B17BFF", "#FFC247",
+                        "#FB5D79", "#3FD4D0", "#6C7CFF", "#55CFA0",
+                    ],
+                )
+                spending_figure.update_layout(
+                    height=290,
+                    margin=dict(l=4, r=4, t=6, b=4),
+                    showlegend=True,
+                    legend=dict(orientation="h", y=-0.08),
+                )
+                spending_figure.add_annotation(
+                    text=f"<b>{currency(period_expenses)}</b><br><sup>total spent</sup>",
+                    x=0.5,
+                    y=0.5,
+                    showarrow=False,
+                    font=dict(size=15, color="#F8FAFC"),
+                )
+                style_plotly_figure(spending_figure)
+                st.plotly_chart(spending_figure, use_container_width=True)
 
     recent_col, goals_col = st.columns([1.05, 1])
     with recent_col:
-        st.markdown('<div class="finguard-card">', unsafe_allow_html=True)
-        st.subheader("🧾 Recent Transactions")
-        st.caption("Your latest five transactions")
-        category_look = {
-            "food": ("🍜", "rgba(16, 232, 138, 0.14)"),
-            "shopping": ("🛍️", "rgba(108, 124, 255, 0.18)"),
-            "transportation": ("🚕", "rgba(47, 155, 255, 0.18)"),
-            "bills": ("🧾", "rgba(255, 194, 71, 0.17)"),
-            "education": ("📚", "rgba(177, 123, 255, 0.18)"),
-            "healthcare": ("💊", "rgba(63, 212, 208, 0.17)"),
-            "entertainment": ("🎵", "rgba(251, 93, 121, 0.17)"),
-            "salary": ("💰", "rgba(16, 232, 138, 0.14)"),
-            "freelance": ("💻", "rgba(47, 155, 255, 0.18)"),
-            "investment": ("📈", "rgba(177, 123, 255, 0.18)"),
-        }
-        if not transactions:
-            st.info("Your recent transactions will appear here.")
-        else:
-            for transaction in transactions[:5]:
-                transaction_type = str(transaction["transaction_type"]).casefold()
-                category = str(transaction.get("category") or "Other")
-                icon, icon_bg = category_look.get(
-                    category.casefold(), ("✨", "rgba(108, 124, 255, 0.18)")
-                )
-                description = html.escape(str(transaction["description"]))
-                category_safe = html.escape(category)
-                amount = float(transaction["amount"])
-                sign = "+" if transaction_type == "income" else "−"
-                amount_class = "income" if transaction_type == "income" else "expense"
-                transaction_date = pd.to_datetime(
-                    transaction["transaction_date"], errors="coerce"
-                )
-                date_label = (
-                    transaction_date.strftime("%b %d, %Y")
-                    if pd.notna(transaction_date) else "Date unavailable"
-                )
-                st.markdown(
-                    f'<div class="transaction-row">'
-                    f'<div class="transaction-main">'
-                    f'<div class="transaction-icon" style="background:{icon_bg}">{icon}</div>'
-                    f'<div><div class="transaction-name">{description}</div>'
-                    f'<div class="transaction-caption">{html.escape(date_label)} · '
-                    f'{category_safe}</div></div></div>'
-                    f'<div class="transaction-amount {amount_class}">'
-                    f'{sign}{currency(amount)}</div></div>',
-                    unsafe_allow_html=True,
-                )
-        st.markdown('</div>', unsafe_allow_html=True)
+        with st.container(border=True):
+            st.subheader("🧾 Recent Transactions")
+            st.caption("Your latest five transactions")
+            category_look = {
+                "food": ("🍜", "rgba(16, 232, 138, 0.14)"),
+                "shopping": ("🛍️", "rgba(108, 124, 255, 0.18)"),
+                "transportation": ("🚕", "rgba(47, 155, 255, 0.18)"),
+                "bills": ("🧾", "rgba(255, 194, 71, 0.17)"),
+                "education": ("📚", "rgba(177, 123, 255, 0.18)"),
+                "healthcare": ("💊", "rgba(63, 212, 208, 0.17)"),
+                "entertainment": ("🎵", "rgba(251, 93, 121, 0.17)"),
+                "salary": ("💰", "rgba(16, 232, 138, 0.14)"),
+                "freelance": ("💻", "rgba(47, 155, 255, 0.18)"),
+                "investment": ("📈", "rgba(177, 123, 255, 0.18)"),
+            }
+            if not transactions:
+                st.info("Your recent transactions will appear here.")
+            else:
+                for transaction in transactions[:5]:
+                    transaction_type = str(transaction["transaction_type"]).casefold()
+                    category = str(transaction.get("category") or "Other")
+                    icon, icon_bg = category_look.get(
+                        category.casefold(), ("✨", "rgba(108, 124, 255, 0.18)")
+                    )
+                    description = html.escape(str(transaction["description"]))
+                    category_safe = html.escape(category)
+                    amount = float(transaction["amount"])
+                    sign = "+" if transaction_type == "income" else "−"
+                    amount_class = "income" if transaction_type == "income" else "expense"
+                    transaction_date = pd.to_datetime(
+                        transaction["transaction_date"], errors="coerce"
+                    )
+                    date_label = (
+                        transaction_date.strftime("%b %d, %Y")
+                        if pd.notna(transaction_date) else "Date unavailable"
+                    )
+                    st.markdown(
+                        f'<div class="transaction-row">'
+                        f'<div class="transaction-main">'
+                        f'<div class="transaction-icon" style="background:{icon_bg}">{icon}</div>'
+                        f'<div><div class="transaction-name">{description}</div>'
+                        f'<div class="transaction-caption">{html.escape(date_label)} · '
+                        f'{category_safe}</div></div></div>'
+                        f'<div class="transaction-amount {amount_class}">'
+                        f'{sign}{currency(amount)}</div></div>',
+                        unsafe_allow_html=True,
+                    )
 
     with goals_col:
-        st.markdown('<div class="finguard-card">', unsafe_allow_html=True)
-        st.subheader("🎯 Savings Goals")
-        goals = get_savings_goals_for_user(user_id)
-        st.caption(f"{len(goals)} active goal{'s' if len(goals) != 1 else ''}")
+        with st.container(border=True):
+            st.subheader("🎯 Savings Goals")
+            goals = get_savings_goals_for_user(user_id)
+            st.caption(f"{len(goals)} active goal{'s' if len(goals) != 1 else ''}")
 
-        with st.expander("＋ Add a savings goal", expanded=False):
-            with st.form("add_savings_goal_form", clear_on_submit=True):
-                goal_name = st.text_input("Goal name", placeholder="New apartment")
-                goal_icons = {
-                    "🏠 Home": "🏠",
-                    "✈️ Travel": "✈️",
-                    "🚗 Vehicle": "🚗",
-                    "📚 Education": "📚",
-                    "💼 Investment": "💼",
-                    "🎯 Other": "🎯",
-                }
-                goal_icon_label = st.selectbox("Goal type", list(goal_icons))
-                target_amount = st.number_input(
-                    "Target amount (₹)", min_value=1.0, value=25000.0, step=500.0
-                )
-                has_due_date = st.checkbox("Set a target date")
-                due_date_value = st.date_input(
-                    "Target date",
-                    value=(pd.Timestamp(date.today()) + pd.Timedelta(days=180)).date(),
-                )
-                create_goal = st.form_submit_button(
-                    "Create goal", type="primary", use_container_width=True
-                )
-            if create_goal:
-                try:
-                    add_savings_goal_for_user(
-                        user_id=user_id,
-                        name=goal_name,
-                        icon=goal_icons[goal_icon_label],
-                        target_amount=target_amount,
-                        current_amount=0,
-                        due_date=due_date_value.isoformat() if has_due_date else None,
+            with st.expander("＋ Add a savings goal", expanded=False):
+                with st.form("add_savings_goal_form", clear_on_submit=True):
+                    goal_name = st.text_input("Goal name", placeholder="New apartment")
+                    goal_icons = {
+                        "🏠 Home": "🏠",
+                        "✈️ Travel": "✈️",
+                        "🚗 Vehicle": "🚗",
+                        "📚 Education": "📚",
+                        "💼 Investment": "💼",
+                        "🎯 Other": "🎯",
+                    }
+                    goal_icon_label = st.selectbox("Goal type", list(goal_icons))
+                    target_amount = st.number_input(
+                        "Target amount (₹)", min_value=1.0, value=25000.0, step=500.0
                     )
-                    st.success("Savings goal created.")
-                    st.rerun()
-                except (TypeError, ValueError) as error:
-                    st.error(str(error))
-
-        goal_colors = ["#10E88A", "#2F9BFF", "#B17BFF", "#FFC247", "#FB5D79"]
-        if not goals:
-            st.info("Create a goal and track your progress here.")
-        for goal_index, goal in enumerate(goals):
-            target = float(goal["target_amount"])
-            saved = float(goal["current_amount"])
-            progress = min(max(saved / target * 100, 0), 100) if target else 0
-            due_label = (
-                f"Target {pd.to_datetime(goal['due_date']).strftime('%b %Y')}"
-                if goal.get("due_date") else "No target date"
-            )
-            color = goal_colors[goal_index % len(goal_colors)]
-            goal_name_safe = html.escape(str(goal["name"]))
-            goal_icon_safe = html.escape(str(goal.get("icon", "🎯")))
-            st.markdown(
-                f'<div class="goal-row">'
-                f'<div class="goal-row-head"><span class="goal-name">'
-                f'{goal_icon_safe} {goal_name_safe}</span>'
-                f'<span class="goal-amount">{currency(saved)} / {currency(target)}</span></div>'
-                f'<div class="goal-track"><div class="goal-fill" '
-                f'style="width:{progress:.1f}%;background:{color}"></div></div>'
-                f'<div class="goal-caption">{progress:.0f}% complete · {due_label}</div>'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
-            with st.expander(
-                f"💸 Update progress · {goal['name']}", expanded=False
-            ):
-                with st.form(f"update_goal_{goal['id']}"):
-                    saved_amount = st.number_input(
-                        "Amount saved so far (₹)",
-                        min_value=0.0,
-                        max_value=target,
-                        value=saved,
-                        step=100.0,
-                        key=f"goal_saved_{goal['id']}",
+                    has_due_date = st.checkbox("Set a target date")
+                    due_date_value = st.date_input(
+                        "Target date",
+                        value=(pd.Timestamp(date.today()) + pd.Timedelta(days=180)).date(),
                     )
-                    update_goal = st.form_submit_button("Save progress")
-                if update_goal:
+                    create_goal = st.form_submit_button(
+                        "Create goal", type="primary", use_container_width=True
+                    )
+                if create_goal:
                     try:
-                        update_savings_goal_progress_for_user(
-                            user_id, goal["id"], saved_amount
+                        add_savings_goal_for_user(
+                            user_id=user_id,
+                            name=goal_name,
+                            icon=goal_icons[goal_icon_label],
+                            target_amount=target_amount,
+                            current_amount=0,
+                            due_date=due_date_value.isoformat() if has_due_date else None,
                         )
-                        st.success("Goal progress updated.")
+                        st.success("Savings goal created.")
                         st.rerun()
-                    except ValueError as error:
+                    except (TypeError, ValueError) as error:
                         st.error(str(error))
-        st.markdown('</div>', unsafe_allow_html=True)
+
+            goal_colors = ["#10E88A", "#2F9BFF", "#B17BFF", "#FFC247", "#FB5D79"]
+            if not goals:
+                st.info("Create a goal and track your progress here.")
+            for goal_index, goal in enumerate(goals):
+                target = float(goal["target_amount"])
+                saved = float(goal["current_amount"])
+                progress = min(max(saved / target * 100, 0), 100) if target else 0
+                due_label = (
+                    f"Target {pd.to_datetime(goal['due_date']).strftime('%b %Y')}"
+                    if goal.get("due_date") else "No target date"
+                )
+                color = goal_colors[goal_index % len(goal_colors)]
+                goal_name_safe = html.escape(str(goal["name"]))
+                goal_icon_safe = html.escape(str(goal.get("icon", "🎯")))
+                st.markdown(
+                    f'<div class="goal-row">'
+                    f'<div class="goal-row-head"><span class="goal-name">'
+                    f'{goal_icon_safe} {goal_name_safe}</span>'
+                    f'<span class="goal-amount">{currency(saved)} / {currency(target)}</span></div>'
+                    f'<div class="goal-track"><div class="goal-fill" '
+                    f'style="width:{progress:.1f}%;background:{color}"></div></div>'
+                    f'<div class="goal-caption">{progress:.0f}% complete · {due_label}</div>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+                with st.expander(
+                    f"💸 Update progress · {goal['name']}", expanded=False
+                ):
+                    with st.form(f"update_goal_{goal['id']}"):
+                        saved_amount = st.number_input(
+                            "Amount saved so far (₹)",
+                            min_value=0.0,
+                            max_value=target,
+                            value=saved,
+                            step=100.0,
+                            key=f"goal_saved_{goal['id']}",
+                        )
+                        update_goal = st.form_submit_button("Save progress")
+                    if update_goal:
+                        try:
+                            update_savings_goal_progress_for_user(
+                                user_id, goal["id"], saved_amount
+                            )
+                            st.success("Goal progress updated.")
+                            st.rerun()
+                        except ValueError as error:
+                            st.error(str(error))
 # 12. ADD TRANSACTION PAGE
 # =====================================================
 
 elif page == "Add Transaction":
 
-    st.title("Add New Transaction")
+    st.title("➕ Add New Transaction")
 
     st.write(
         "Enter your financial transaction. "
@@ -1490,7 +1495,7 @@ elif page == "Add Transaction":
 
 elif page == "Transaction History":
 
-    st.title("Transaction History")
+    st.title("🧾 Transaction History")
 
     st.write(
         "View and manage your saved transactions."
