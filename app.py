@@ -6,6 +6,7 @@ from src.scam_detector import analyze_scam_message
 import joblib
 import plotly.express as px
 from src.database import get_or_create_user
+from src.category_rules import smart_categorize
 from src.activity_monitor import (
     find_possible_duplicates,
     analyze_daily_frequency,
@@ -243,14 +244,37 @@ if not st.user.is_logged_in:
     <style>
         .stApp {
             background:
-                radial-gradient(circle at 15% 15%, rgba(16, 185, 129, 0.16), transparent 38%),
-                radial-gradient(circle at 85% 25%, rgba(245, 158, 11, 0.10), transparent 35%),
-                linear-gradient(180deg, #0D1117 0%, #141922 50%, #0D1117 100%);
-            color: #F3F4F6;
+                radial-gradient(circle at 15% 15%, rgba(16, 232, 138, 0.16), transparent 38%),
+                radial-gradient(circle at 85% 25%, rgba(16, 232, 138, 0.07), transparent 35%),
+                linear-gradient(180deg, #06090F 0%, #0D121D 50%, #06090F 100%);
+            color: #F1F5F9;
+        }
+        .brand-header {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            margin: 0 auto 22px auto;
+            color: #F8FAFC;
+            font-size: 27px;
+            font-weight: 800;
+            letter-spacing: -0.03em;
+        }
+        .brand-mark {
+            display: grid;
+            place-items: center;
+            width: 40px;
+            height: 40px;
+            border-radius: 12px;
+            background: rgba(16, 232, 138, 0.14);
+            border: 1px solid rgba(16, 232, 138, 0.35);
+            color: #10E88A;
+            font-size: 15px;
+            letter-spacing: -0.04em;
         }
         .hero-box {
-            background: rgba(255, 255, 255, 0.03);
-            border: 1px solid rgba(255, 255, 255, 0.09);
+            background: #0D121D;
+            border: 1px solid #1C2434;
             border-radius: 20px;
             padding: 48px 36px;
             text-align: center;
@@ -260,9 +284,9 @@ if not st.user.is_logged_in:
         }
         .hero-badge {
             display: inline-block;
-            background: rgba(16, 185, 129, 0.15);
-            color: #34D399;
-            border: 1px solid rgba(16, 185, 129, 0.35);
+            background: rgba(16, 232, 138, 0.12);
+            color: #10E88A;
+            border: 1px solid rgba(16, 232, 138, 0.32);
             padding: 5px 14px;
             border-radius: 999px;
             font-size: 12px;
@@ -287,8 +311,8 @@ if not st.user.is_logged_in:
             line-height: 1.6;
         }
         .landing-card {
-            background: rgba(255, 255, 255, 0.035);
-            border: 1px solid rgba(255, 255, 255, 0.08);
+            background: #0D121D;
+            border: 1px solid #1C2434;
             border-radius: 16px;
             padding: 24px;
             height: 100%;
@@ -318,7 +342,7 @@ if not st.user.is_logged_in:
             margin-bottom: 24px;
         }
         .stButton > button {
-            background: linear-gradient(135deg, #10B981 0%, #059669 100%);
+            background: linear-gradient(135deg, #10E88A 0%, #05B869 100%);
             color: #04130C;
             font-weight: 700;
             border: none;
@@ -328,6 +352,12 @@ if not st.user.is_logged_in:
         }
     </style>
     """, unsafe_allow_html=True)
+
+    st.markdown(
+        '<div class="brand-header"><span class="brand-mark">FG</span>'
+        '<span>FinGuard AI</span></div>',
+        unsafe_allow_html=True,
+    )
     
     # --- HERO SECTION ---
     st.markdown("""
@@ -468,8 +498,8 @@ transactions = get_transactions_for_user(user_id)
 st.markdown("""
 <style>
     .stApp {
-        background-color: #070A12;
-        color: #F3F4F6;
+        background-color: #06090F;
+        color: #F1F5F9;
     }
     @media (max-width: 768px) {
         .hero-title {
@@ -492,8 +522,8 @@ st.markdown("""
         }
     }
     section[data-testid="stSidebar"] {
-        background-color: #0B101B;
-        border-right: 1px solid rgba(255, 255, 255, 0.06);
+        background-color: #0D121D;
+        border-right: 1px solid #1C2434;
     }
 
     .main-title {
@@ -511,27 +541,27 @@ st.markdown("""
     }
 
     div[data-testid="stMetric"] {
-        background: #0F1624;
-        border: 1px solid rgba(255, 255, 255, 0.07);
+        background: #0D121D;
+        border: 1px solid #1C2434;
         padding: 18px 20px;
         border-radius: 14px;
     }
 
     div[data-testid="stMetric"] label {
-        color: #94A3B8 !important;
+        color: #8A99B5 !important;
         font-size: 12px !important;
         text-transform: uppercase;
         letter-spacing: 0.05em;
     }
 
     div[data-testid="stMetric"] div[data-testid="stMetricValue"] {
-        color: #FFFFFF !important;
+        color: #F8FAFC !important;
         font-weight: 700 !important;
     }
 
     /* Highlight first KPI card in emerald fintech style */
     div[data-testid="stHorizontalBlock"] > div:first-child div[data-testid="stMetric"] {
-        background: linear-gradient(135deg, #00D67D 0%, #00B368 100%);
+        background: linear-gradient(135deg, #10E88A 0%, #05B869 100%);
         border: none;
     }
 
@@ -541,15 +571,15 @@ st.markdown("""
     }
 
     .finguard-card {
-        background: #0F1624;
-        border: 1px solid rgba(255, 255, 255, 0.07);
+        background: #0D121D;
+        border: 1px solid #1C2434;
         border-radius: 14px;
         padding: 18px 20px;
         margin-bottom: 14px;
     }
 
     .stButton > button[kind="primary"] {
-        background-color: #00D67D;
+        background-color: #10E88A;
         color: #04130C;
         font-weight: 700;
         border: none;
@@ -557,7 +587,7 @@ st.markdown("""
     }
 
     .stButton > button[kind="primary"]:hover {
-        background-color: #00E687;
+        background-color: #16F29A;
         color: #04130C;
     }
 </style>
@@ -649,6 +679,29 @@ def predict_category(description, transaction_type):
     confidence = available_scores[best_category]
 
     return best_category, float(confidence)
+
+
+def style_plotly_figure(figure):
+    """Apply the shared dark emerald palette to every Plotly chart."""
+    figure.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(color="#F1F5F9"),
+        title_font=dict(color="#F8FAFC"),
+        legend=dict(font=dict(color="#CBD5E1")),
+    )
+    figure.update_xaxes(
+        color="#8A99B5",
+        gridcolor="#1C2434",
+        zerolinecolor="#1C2434",
+    )
+    figure.update_yaxes(
+        color="#8A99B5",
+        gridcolor="#1C2434",
+        zerolinecolor="#1C2434",
+    )
+    return figure
 
 
 # =====================================================
@@ -758,15 +811,14 @@ if page == "Overview":
                     color="transaction_type",
                     markers=True,
                     template="plotly_dark",
-                    color_discrete_map={"income": "#00D67D", "expense": "#F43F5E"},
+                    color_discrete_map={"income": "#10E88A", "expense": "#F45B69"},
                     labels={"transaction_date": "Date", "amount": "Amount (₹)", "transaction_type": "Type"}
                 )
                 fig_line.update_layout(
-                    paper_bgcolor="rgba(0,0,0,0)",
-                    plot_bgcolor="rgba(0,0,0,0)",
                     margin=dict(l=10, r=10, t=20, b=10),
                     height=300
                 )
+                style_plotly_figure(fig_line)
                 st.plotly_chart(fig_line, use_container_width=True)
             else:
                 st.info("No valid dates available for trend line.")
@@ -789,15 +841,14 @@ if page == "Overview":
                     values="amount",
                     hole=0.62,
                     template="plotly_dark",
-                    color_discrete_sequence=["#00D67D", "#3B82F6", "#8B5CF6", "#F59E0B", "#EC4899", "#06B6D4"]
+                    color_discrete_sequence=["#10E88A", "#55CFA0", "#3B8F70", "#5B8DEF", "#A78BFA", "#F45B69"]
                 )
                 fig_donut.update_layout(
-                    paper_bgcolor="rgba(0,0,0,0)",
-                    plot_bgcolor="rgba(0,0,0,0)",
                     margin=dict(l=10, r=10, t=20, b=10),
                     height=300,
                     showlegend=True
                 )
+                style_plotly_figure(fig_donut)
                 st.plotly_chart(fig_donut, use_container_width=True)
             else:
                 st.info("Add expense transactions to see category breakdown.")
@@ -840,8 +891,9 @@ elif page == "Add Transaction":
     if category_model is None:
 
         st.warning(
-            "Expense AI model not found. "
-            "Train it using python src/train_category_model.py"
+            "The ML category model is unavailable. Built-in keyword examples "
+            "can still categorize common transactions; other entries can be "
+            "assigned manually."
         )
 
     with st.form(
@@ -924,44 +976,34 @@ elif page == "Add Transaction":
                 "Please enter a transaction description."
             )
 
-        elif (
-            category == "Auto-detect with AI"
-            and category_model is None
-        ):
-
-            st.error(
-                "AI model unavailable. Select a category manually "
-                "or train the model."
-            )
-
         else:
 
+            rule_category = smart_categorize(description)
             final_category = category
             model_confidence = None
-            ai_used = False
+            category_suggested = False
 
             if category == "Auto-detect with AI":
 
-                predicted_category, model_confidence = (
-                    predict_category(
+                if rule_category != "Uncategorized":
+                    final_category = rule_category
+                    category_suggested = True
+                else:
+                    predicted_category, model_confidence = predict_category(
                         description,
                         transaction_type
                     )
-                )
+                    if predicted_category is not None:
+                        final_category = predicted_category
+                        category_suggested = True
+                    else:
+                        final_category = "Uncategorized"
 
-                if predicted_category is None:
-
-                    st.error(
-                        "AI could not suggest a category. "
-                        "Please select one manually."
-                    )
-
-                else:
-
-                    final_category = predicted_category
-                    ai_used = True
-
-            if category != "Auto-detect with AI" or ai_used:
+            if (
+                category != "Auto-detect with AI"
+                or category_suggested
+                or final_category == "Uncategorized"
+            ):
 
                 try:
 
@@ -984,17 +1026,18 @@ elif page == "Add Transaction":
                         f"Transaction #{transaction_id} saved successfully!"
                     )
 
-                    if ai_used:
-
-                        st.info(
-                            f"AI suggested category: {final_category}"
-                        )
-
-                        st.caption(
-                            f"Model score: {model_confidence:.1%}. "
-                            "This is a model score, not a guarantee "
-                            "of correctness."
-                        )
+                    if category_suggested:
+                        st.info(f"Suggested category: {final_category}")
+                        if model_confidence is not None:
+                            st.caption(
+                                f"ML model score: {model_confidence:.1%}. "
+                                "This score is not a guarantee of correctness."
+                            )
+                        elif rule_category == final_category:
+                            st.caption(
+                                "Matched using FinGuard AI's built-in "
+                                "transaction examples."
+                            )
 
                 except (ValueError, TypeError) as error:
 
@@ -1107,11 +1150,28 @@ elif page == "Transaction History":
                         if st.button("Confirm Import to My Account", type="primary"):
                             imported_count = 0
                             for _, row in accepted_df.iterrows():
-                                cat_val = (
+                                rule_category = smart_categorize(row["clean_desc"])
+                                provided_category = (
                                     str(row["category"]).strip()
                                     if "category" in work_df.columns and pd.notna(row["category"]) and str(row["category"]).strip()
-                                    else "Uncategorized"
+                                    else None
                                 )
+                                if (
+                                    provided_category
+                                    and provided_category.casefold() not in {
+                                        "uncategorized",
+                                        "auto-detect with ai",
+                                    }
+                                ):
+                                    cat_val = provided_category
+                                elif rule_category != "Uncategorized":
+                                    cat_val = rule_category
+                                else:
+                                    predicted_category, _ = predict_category(
+                                        row["clean_desc"],
+                                        row["clean_type"],
+                                    )
+                                    cat_val = predicted_category or "Uncategorized"
                                 pay_val = (
                                     str(row["payment_method"]).strip()
                                     if "payment_method" in work_df.columns and pd.notna(row["payment_method"]) and str(row["payment_method"]).strip()
@@ -1664,8 +1724,18 @@ elif page == "Analytics":
                 y="amount",
                 title="Expenses by Category",
                 labels={"category": "Category", "amount": "Amount (INR)"},
-                color="category"
+                color="category",
+                template="plotly_dark",
+                color_discrete_sequence=[
+                    "#10E88A",
+                    "#55CFA0",
+                    "#3B8F70",
+                    "#5B8DEF",
+                    "#A78BFA",
+                    "#F45B69",
+                ],
             )
+            style_plotly_figure(fig_cat)
             st.plotly_chart(fig_cat, use_container_width=True)
 
         # 5. Monthly Cash Flow Trend Chart
@@ -1692,8 +1762,18 @@ elif page == "Analytics":
                 color="transaction_type",
                 barmode="group",
                 title="Monthly Cash Flow Trends",
-                labels={"month": "Month", "amount": "Amount (INR)", "transaction_type": "Type"}
+                labels={
+                    "month": "Month",
+                    "amount": "Amount (INR)",
+                    "transaction_type": "Type",
+                },
+                template="plotly_dark",
+                color_discrete_map={
+                    "income": "#10E88A",
+                    "expense": "#F45B69",
+                },
             )
+            style_plotly_figure(fig_monthly)
             st.plotly_chart(fig_monthly, use_container_width=True)
 
 # =====================================================
