@@ -2,6 +2,7 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
+import html
 from src.scam_detector import analyze_scam_message
 import joblib
 import plotly.express as px
@@ -19,6 +20,9 @@ from src.database import (
     initialize_db,
     add_transaction_for_user,
     get_transactions_for_user,
+    add_savings_goal_for_user,
+    get_savings_goals_for_user,
+    update_savings_goal_progress_for_user,
     update_transaction_for_user,
     delete_transaction_for_user,
     save_fraud_assessment_for_user,
@@ -470,14 +474,6 @@ user_id = get_or_create_user(
 # USER SESSION
 # =====================================================
 
-with st.sidebar:
-    st.write(f"Welcome, {google_name}")
-    st.caption(google_email)
-
-    if st.button("Log out", use_container_width=True):
-        st.logout()
-        st.stop()
-# =====================================================
 # USER-SPECIFIC DATABASE SETUP
 # =====================================================
 
@@ -578,6 +574,131 @@ st.markdown("""
         margin-bottom: 14px;
     }
 
+    .dashboard-topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 18px;
+        margin: 4px 0 22px;
+    }
+    .dashboard-greeting {
+        color: #F8FAFC;
+        font-size: 1.65rem;
+        font-weight: 800;
+        letter-spacing: -0.03em;
+        margin: 0;
+    }
+    .dashboard-kicker {
+        color: #8A99B5;
+        font-size: 0.88rem;
+        margin-top: 4px;
+    }
+    .kpi-card {
+        min-height: 112px;
+        padding: 18px 20px;
+        background: #0D121D;
+        border: 1px solid #1C2434;
+        border-radius: 16px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+    }
+    .kpi-card.net-worth {
+        background: linear-gradient(135deg, #10E88A 0%, #08C878 100%);
+        border-color: rgba(16, 232, 138, 0.7);
+        box-shadow: 0 8px 24px rgba(16, 232, 138, 0.16);
+    }
+    .kpi-card.income { border-top: 3px solid #2F9BFF; }
+    .kpi-card.spending { border-top: 3px solid #FB5D79; }
+    .kpi-card.savings { border-top: 3px solid #B17BFF; }
+    .kpi-label {
+        color: #8A99B5;
+        font-size: 0.72rem;
+        font-weight: 700;
+        letter-spacing: 0.07em;
+        text-transform: uppercase;
+    }
+    .kpi-value {
+        color: #F8FAFC;
+        font-size: 1.72rem;
+        font-weight: 800;
+        line-height: 1.25;
+        margin-top: 8px;
+    }
+    .kpi-note {
+        color: #8A99B5;
+        font-size: 0.78rem;
+        margin-top: 3px;
+    }
+    .net-worth .kpi-label,
+    .net-worth .kpi-value,
+    .net-worth .kpi-note { color: #04130C; }
+    .goal-row {
+        background: rgba(6, 9, 15, 0.52);
+        border: 1px solid #1C2434;
+        border-radius: 12px;
+        padding: 13px 14px 10px;
+        margin: 10px 0;
+    }
+    .goal-row-head,
+    .transaction-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+    }
+    .goal-name,
+    .transaction-name {
+        color: #F1F5F9;
+        font-weight: 700;
+    }
+    .goal-amount,
+    .transaction-amount {
+        font-weight: 800;
+        white-space: nowrap;
+    }
+    .goal-amount { color: #10E88A; }
+    .goal-track {
+        height: 8px;
+        border-radius: 999px;
+        background: #252D40;
+        overflow: hidden;
+        margin: 10px 0 5px;
+    }
+    .goal-fill { height: 100%; border-radius: inherit; }
+    .goal-caption,
+    .transaction-caption {
+        color: #8A99B5;
+        font-size: 0.76rem;
+    }
+    .transaction-row {
+        padding: 12px 2px;
+        border-bottom: 1px solid #1C2434;
+    }
+    .transaction-row:last-child { border-bottom: 0; }
+    .transaction-main {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        min-width: 0;
+    }
+    .transaction-icon {
+        display: grid;
+        place-items: center;
+        width: 38px;
+        height: 38px;
+        border-radius: 11px;
+        font-size: 1.05rem;
+        flex: 0 0 auto;
+    }
+    .transaction-amount.income { color: #10E88A; }
+    .transaction-amount.expense { color: #FB5D79; }
+    [data-testid="stSidebar"] [data-testid="stRadio"] label { color: #CBD5E1; }
+    @media (max-width: 768px) {
+        .dashboard-topbar { align-items: flex-start; flex-direction: column; }
+        .dashboard-greeting { font-size: 1.35rem; }
+        .kpi-card { min-height: 96px; padding: 14px; }
+        .kpi-value { font-size: 1.35rem; }
+    }
+
     .stButton > button[kind="primary"] {
         background-color: #10E88A;
         color: #04130C;
@@ -598,32 +719,57 @@ st.markdown("""
 # 7. SIDEBAR NAVIGATION
 # =====================================================
 
-st.sidebar.title("🛡️ FinGuard AI")
+st.sidebar.markdown("## 🛡️ FinGuard AI")
 
 st.sidebar.caption("Personal Finance Intelligence")
 
-page = st.sidebar.radio(
-    "Navigation",
-    [
-        "Overview",
-        "Risk Monitoring Dashboard",
-        "Add Transaction",
-        "Transaction History",
-        "Analytics",
-        "Fraud Intelligence Center",
-        "Suspicious Activity Monitoring",
-        "Scam Awareness"
-    ]
-)
-
 st.sidebar.divider()
 
-st.sidebar.caption(
-    "Manage your money. Understand your transactions."
+section = st.sidebar.radio(
+    "Workspace",
+    ["📊 Dashboard", "🧠 Risk Prediction"],
+    label_visibility="collapsed",
+    key="workspace_section",
 )
+
+if section == "📊 Dashboard":
+    dashboard_pages = {
+        "📈 Overview": "Overview",
+        "➕ Add Transactions": "Add Transaction",
+        "🧾 Transaction History": "Transaction History",
+    }
+    dashboard_choice = st.sidebar.radio(
+        "Dashboard pages",
+        list(dashboard_pages),
+        label_visibility="collapsed",
+        key="dashboard_page",
+    )
+    page = dashboard_pages[dashboard_choice]
+else:
+    risk_pages = {
+        "📊 Analytics": "Analytics",
+        "🛡️ Fraud Intelligence Center": "Fraud Intelligence Center",
+        "🚨 Suspicious Activity Monitoring": "Suspicious Activity Monitoring",
+        "🎣 Scam Awareness": "Scam Awareness",
+        "🔍 Risk Monitoring Dashboard": "Risk Monitoring Dashboard",
+    }
+    risk_choice = st.sidebar.radio(
+        "Risk prediction pages",
+        list(risk_pages),
+        label_visibility="collapsed",
+        key="risk_page",
+    )
+    page = risk_pages[risk_choice]
+
+st.sidebar.divider()
+st.sidebar.caption(f"👋 {google_name}")
 
 
 # =====================================================
+if st.sidebar.button("Log out", use_container_width=True):
+    st.logout()
+    st.stop()
+
 # 8. EXPENSE CATEGORY PREDICTION
 # =====================================================
 
@@ -704,6 +850,128 @@ def style_plotly_figure(figure):
     return figure
 
 
+def render_transaction_csv_import(user_id):
+    st.divider()
+    st.subheader("📥 Import transactions from CSV")
+    st.caption(
+        "Required columns: transaction_date, description, amount, "
+        "transaction_type. Optional: category, payment_method, notes."
+    )
+    uploaded_csv = st.file_uploader(
+        "Choose a CSV file",
+        type=["csv"],
+        key="add_transaction_csv_upload",
+    )
+    if uploaded_csv is None:
+        return
+
+    try:
+        raw_df = pd.read_csv(uploaded_csv)
+        required_columns = {
+            "transaction_date",
+            "description",
+            "amount",
+            "transaction_type",
+        }
+        missing_columns = required_columns - set(raw_df.columns)
+        if missing_columns:
+            st.error(f"Missing required columns: {sorted(missing_columns)}")
+            return
+
+        work_df = raw_df.copy()
+        work_df["parsed_date"] = pd.to_datetime(
+            work_df["transaction_date"], errors="coerce"
+        )
+        work_df["parsed_amount"] = pd.to_numeric(
+            work_df["amount"], errors="coerce"
+        )
+        work_df["clean_type"] = (
+            work_df["transaction_type"]
+            .astype(str)
+            .str.strip()
+            .str.lower()
+            .replace({"credit": "income", "debit": "expense"})
+        )
+        work_df["clean_desc"] = (
+            work_df["description"].fillna("").astype(str).str.strip()
+        )
+        valid_rows = (
+            work_df["parsed_date"].notna()
+            & work_df["parsed_amount"].notna()
+            & work_df["parsed_amount"].gt(0)
+            & work_df["clean_type"].isin(["income", "expense"])
+            & work_df["clean_desc"].ne("")
+        )
+        accepted_rows = work_df.loc[valid_rows].copy()
+        rejected_count = int((~valid_rows).sum())
+
+        st.write(
+            f"Ready to import **{len(accepted_rows)}** rows · "
+            f"**{rejected_count}** rows need correction."
+        )
+        if accepted_rows.empty:
+            return
+
+        st.dataframe(
+            accepted_rows[
+                ["transaction_date", "description", "amount", "transaction_type"]
+            ].head(20),
+            hide_index=True,
+            use_container_width=True,
+        )
+        if not st.button(
+            "Import valid transactions",
+            type="primary",
+            key="confirm_add_transaction_csv_import",
+        ):
+            return
+
+        imported_count = 0
+        for _, row in accepted_rows.iterrows():
+            rule_category = smart_categorize(row["clean_desc"])
+            provided_category = None
+            if "category" in work_df.columns and pd.notna(row.get("category")):
+                provided_category = str(row["category"]).strip() or None
+
+            if (
+                provided_category
+                and provided_category.casefold()
+                not in {"uncategorized", "auto-detect with ai"}
+            ):
+                category = provided_category
+            elif rule_category != "Uncategorized":
+                category = rule_category
+            else:
+                suggested_category, _ = predict_category(
+                    row["clean_desc"], row["clean_type"]
+                )
+                category = suggested_category or "Uncategorized"
+
+            payment_method = None
+            if "payment_method" in work_df.columns and pd.notna(row.get("payment_method")):
+                payment_method = str(row["payment_method"]).strip() or None
+            notes = None
+            if "notes" in work_df.columns and pd.notna(row.get("notes")):
+                notes = str(row["notes"]).strip() or None
+
+            add_transaction_for_user(
+                user_id=user_id,
+                transaction_date=row["parsed_date"].strftime("%Y-%m-%d"),
+                description=row["clean_desc"],
+                amount=float(row["parsed_amount"]),
+                transaction_type=row["clean_type"],
+                category=category,
+                payment_method=payment_method,
+                notes=notes,
+            )
+            imported_count += 1
+
+        st.success(f"Imported {imported_count} transaction(s).")
+        st.rerun()
+    except Exception as error:
+        st.error(f"Could not import this CSV: {error}")
+
+
 # =====================================================
 # 9. LOAD TRANSACTION DATA
 # =====================================================
@@ -737,145 +1005,313 @@ net_balance = total_income - total_expenses
 # =====================================================
 
 if page == "Overview":
-
-    st.markdown(
-        f'<div class="main-title">Welcome back, {google_name.split()[0]}</div>',
-        unsafe_allow_html=True
-    )
-
-    st.markdown(
-        '<div class="sub-title">'
-        'Personal cash flow, savings, and transaction summary'
-        '</div>',
-        unsafe_allow_html=True
-    )
-
-    st.write("")
-
-    savings_rate = (net_balance / total_income * 100) if total_income > 0 else 0.0
-
-    col1, col2, col3, col4 = st.columns(4)
-
-    col1.metric(
-        "Net Balance",
-        f"₹{net_balance:,.2f}"
-    )
-
-    col2.metric(
-        "Total Income",
-        f"₹{total_income:,.2f}"
-    )
-
-    col3.metric(
-        "Total Expenses",
-        f"₹{total_expenses:,.2f}"
-    )
-
-    col4.metric(
-        "Savings Rate",
-        f"{savings_rate:.1f}%"
-    )
-
-    st.write("")
-
-    if df.empty:
-
-        st.info(
-            "No transactions yet. "
-            "Go to Add Transaction to enter your first transaction."
+    first_name = html.escape(str(google_name).split()[0])
+    heading_col, range_col = st.columns([3.4, 1.6])
+    with heading_col:
+        st.markdown(
+            f'<div class="dashboard-greeting">Good morning, {first_name} 👋</div>'
+            '<div class="dashboard-kicker">Your money, made easier to understand.</div>',
+            unsafe_allow_html=True,
+        )
+    with range_col:
+        selected_range = st.radio(
+            "Dashboard time range",
+            ["1M", "3M", "1Y"],
+            index=1,
+            horizontal=True,
+            label_visibility="collapsed",
+            key="dashboard_time_range",
         )
 
+    range_months = {"1M": 1, "3M": 3, "1Y": 12}
+    range_start = pd.Timestamp(date.today()).normalize() - pd.DateOffset(
+        months=range_months[selected_range]
+    )
+    range_end = pd.Timestamp(date.today()).normalize() + pd.Timedelta(days=1)
+
+    chart_df = df.copy()
+    if not chart_df.empty:
+        chart_df["amount"] = pd.to_numeric(
+            chart_df["amount"], errors="coerce"
+        ).fillna(0.0)
+        chart_df["transaction_date"] = pd.to_datetime(
+            chart_df["transaction_date"], errors="coerce"
+        )
+        chart_df["transaction_type"] = (
+            chart_df["transaction_type"].astype(str).str.strip().str.casefold()
+        )
+        period_df = chart_df.loc[
+            chart_df["transaction_date"].ge(range_start)
+            & chart_df["transaction_date"].lt(range_end)
+        ].copy()
     else:
+        period_df = chart_df.copy()
 
-        chart_df = df.copy()
-        chart_df["amount"] = pd.to_numeric(chart_df["amount"], errors="coerce").fillna(0.0)
-        chart_df["transaction_date"] = pd.to_datetime(chart_df["transaction_date"], errors="coerce")
-        chart_df["transaction_type"] = chart_df["transaction_type"].astype(str).str.strip().str.lower()
+    period_income = (
+        period_df.loc[period_df["transaction_type"].eq("income"), "amount"].sum()
+        if not period_df.empty else 0.0
+    )
+    period_expenses = (
+        period_df.loc[period_df["transaction_type"].eq("expense"), "amount"].sum()
+        if not period_df.empty else 0.0
+    )
+    period_savings_rate = (
+        (period_income - period_expenses) / period_income * 100
+        if period_income > 0 else 0.0
+    )
+    currency = lambda value: f"₹{float(value):,.0f}"
 
-        left_col, right_col = st.columns([1.65, 1])
+    metric_cards = [
+        ("💎 NET WORTH", currency(net_balance), "All-time income less expenses", "net-worth"),
+        (f"💵 INCOME · {selected_range}", currency(period_income), "Money received in this range", "income"),
+        (f"🛍️ TOTAL SPENT · {selected_range}", currency(period_expenses), "Expenses in this range", "spending"),
+        ("🌱 SAVINGS RATE", f"{period_savings_rate:.1f}%", "For the selected range", "savings"),
+    ]
+    metric_columns = st.columns(4)
+    for column, (label, value, note, tone) in zip(metric_columns, metric_cards):
+        with column:
+            st.markdown(
+                f'<div class="kpi-card {tone}">'
+                f'<div class="kpi-label">{label}</div>'
+                f'<div class="kpi-value">{value}</div>'
+                f'<div class="kpi-note">{note}</div></div>',
+                unsafe_allow_html=True,
+            )
 
-        with left_col:
-            st.markdown('<div class="finguard-card">', unsafe_allow_html=True)
-            st.subheader("Cash Flow Trend")
-            valid_trend = chart_df.dropna(subset=["transaction_date"]).sort_values("transaction_date")
-            if not valid_trend.empty:
-                grouped_trend = (
-                    valid_trend.groupby(["transaction_date", "transaction_type"])["amount"]
-                    .sum()
-                    .reset_index()
-                )
-                fig_line = px.line(
-                    grouped_trend,
-                    x="transaction_date",
-                    y="amount",
-                    color="transaction_type",
-                    markers=True,
-                    template="plotly_dark",
-                    color_discrete_map={"income": "#10E88A", "expense": "#F45B69"},
-                    labels={"transaction_date": "Date", "amount": "Amount (₹)", "transaction_type": "Type"}
-                )
-                fig_line.update_layout(
-                    margin=dict(l=10, r=10, t=20, b=10),
-                    height=300
-                )
-                style_plotly_figure(fig_line)
-                st.plotly_chart(fig_line, use_container_width=True)
-            else:
-                st.info("No valid dates available for trend line.")
-            st.markdown('</div>', unsafe_allow_html=True)
-
-        with right_col:
-            st.markdown('<div class="finguard-card">', unsafe_allow_html=True)
-            st.subheader("Spending by Category")
-            exp_df = chart_df[chart_df["transaction_type"] == "expense"]
-            if not exp_df.empty:
-                cat_df = (
-                    exp_df.groupby("category", dropna=False)["amount"]
-                    .sum()
-                    .reset_index()
-                    .sort_values("amount", ascending=False)
-                )
-                fig_donut = px.pie(
-                    cat_df,
-                    names="category",
-                    values="amount",
-                    hole=0.62,
-                    template="plotly_dark",
-                    color_discrete_sequence=["#10E88A", "#55CFA0", "#3B8F70", "#5B8DEF", "#A78BFA", "#F45B69"]
-                )
-                fig_donut.update_layout(
-                    margin=dict(l=10, r=10, t=20, b=10),
-                    height=300,
-                    showlegend=True
-                )
-                style_plotly_figure(fig_donut)
-                st.plotly_chart(fig_donut, use_container_width=True)
-            else:
-                st.info("Add expense transactions to see category breakdown.")
-            st.markdown('</div>', unsafe_allow_html=True)
-
+    st.write("")
+    chart_col, spending_col = st.columns([1.8, 1])
+    with chart_col:
         st.markdown('<div class="finguard-card">', unsafe_allow_html=True)
-        st.subheader("Recent Transactions")
-        recent = df.head(5).copy()
-        recent["amount"] = recent["amount"].map(
-            lambda value: f"₹{float(value):,.2f}"
-        )
-        st.dataframe(
-            recent[
-                [
-                    "transaction_date",
-                    "description",
-                    "amount",
-                    "transaction_type",
-                    "category"
-                ]
-            ],
-            hide_index=True,
-            use_container_width=True
-        )
+        st.subheader("💸 Cash Flow Overview")
+        st.caption(f"Income vs expenses · last {selected_range}")
+        valid_period = period_df.dropna(subset=["transaction_date"])
+        if valid_period.empty:
+            st.info("Add transactions in this period to see your cash flow.")
+        else:
+            group_frequency = {"1M": "D", "3M": "W-MON", "1Y": "MS"}[selected_range]
+            grouped_flow = (
+                valid_period.groupby(
+                    [
+                        pd.Grouper(key="transaction_date", freq=group_frequency),
+                        "transaction_type",
+                    ]
+                )["amount"]
+                .sum()
+                .reset_index()
+            )
+            cash_flow_figure = px.line(
+                grouped_flow,
+                x="transaction_date",
+                y="amount",
+                color="transaction_type",
+                markers=True,
+                line_shape="spline",
+                color_discrete_map={
+                    "income": "#10E88A",
+                    "expense": "#FB5D79",
+                },
+                labels={
+                    "transaction_date": "Date",
+                    "amount": "Amount (₹)",
+                    "transaction_type": "",
+                },
+            )
+            cash_flow_figure.update_traces(line=dict(width=3), marker=dict(size=6))
+            cash_flow_figure.update_layout(
+                height=330,
+                margin=dict(l=8, r=8, t=12, b=8),
+                hovermode="x unified",
+            )
+            style_plotly_figure(cash_flow_figure)
+            st.plotly_chart(cash_flow_figure, use_container_width=True)
         st.markdown('</div>', unsafe_allow_html=True)
 
-# =====================================================
+    with spending_col:
+        st.markdown('<div class="finguard-card">', unsafe_allow_html=True)
+        st.subheader("🎨 Spending")
+        st.caption(f"By category · {selected_range}")
+        expense_df = period_df.loc[
+            period_df["transaction_type"].eq("expense")
+        ] if not period_df.empty else period_df
+        if expense_df.empty:
+            st.info("Add expenses to see your category breakdown.")
+        else:
+            category_totals = (
+                expense_df.groupby("category", dropna=False)["amount"]
+                .sum()
+                .reset_index()
+                .sort_values("amount", ascending=False)
+            )
+            spending_figure = px.pie(
+                category_totals,
+                names="category",
+                values="amount",
+                hole=0.66,
+                color_discrete_sequence=[
+                    "#2F9BFF", "#10E88A", "#B17BFF", "#FFC247",
+                    "#FB5D79", "#3FD4D0", "#6C7CFF", "#55CFA0",
+                ],
+            )
+            spending_figure.update_layout(
+                height=290,
+                margin=dict(l=4, r=4, t=6, b=4),
+                showlegend=True,
+                legend=dict(orientation="h", y=-0.08),
+            )
+            spending_figure.add_annotation(
+                text=f"<b>{currency(period_expenses)}</b><br><sup>total spent</sup>",
+                x=0.5,
+                y=0.5,
+                showarrow=False,
+                font=dict(size=15, color="#F8FAFC"),
+            )
+            style_plotly_figure(spending_figure)
+            st.plotly_chart(spending_figure, use_container_width=True)
+        st.markdown('</div>', unsafe_allow_html=True)
+
+    recent_col, goals_col = st.columns([1.05, 1])
+    with recent_col:
+        st.markdown('<div class="finguard-card">', unsafe_allow_html=True)
+        st.subheader("🧾 Recent Transactions")
+        st.caption("Your latest five transactions")
+        category_look = {
+            "food": ("🍜", "rgba(16, 232, 138, 0.14)"),
+            "shopping": ("🛍️", "rgba(108, 124, 255, 0.18)"),
+            "transportation": ("🚕", "rgba(47, 155, 255, 0.18)"),
+            "bills": ("🧾", "rgba(255, 194, 71, 0.17)"),
+            "education": ("📚", "rgba(177, 123, 255, 0.18)"),
+            "healthcare": ("💊", "rgba(63, 212, 208, 0.17)"),
+            "entertainment": ("🎵", "rgba(251, 93, 121, 0.17)"),
+            "salary": ("💰", "rgba(16, 232, 138, 0.14)"),
+            "freelance": ("💻", "rgba(47, 155, 255, 0.18)"),
+            "investment": ("📈", "rgba(177, 123, 255, 0.18)"),
+        }
+        if not transactions:
+            st.info("Your recent transactions will appear here.")
+        else:
+            for transaction in transactions[:5]:
+                transaction_type = str(transaction["transaction_type"]).casefold()
+                category = str(transaction.get("category") or "Other")
+                icon, icon_bg = category_look.get(
+                    category.casefold(), ("✨", "rgba(108, 124, 255, 0.18)")
+                )
+                description = html.escape(str(transaction["description"]))
+                category_safe = html.escape(category)
+                amount = float(transaction["amount"])
+                sign = "+" if transaction_type == "income" else "−"
+                amount_class = "income" if transaction_type == "income" else "expense"
+                transaction_date = pd.to_datetime(
+                    transaction["transaction_date"], errors="coerce"
+                )
+                date_label = (
+                    transaction_date.strftime("%b %d, %Y")
+                    if pd.notna(transaction_date) else "Date unavailable"
+                )
+                st.markdown(
+                    f'<div class="transaction-row">'
+                    f'<div class="transaction-main">'
+                    f'<div class="transaction-icon" style="background:{icon_bg}">{icon}</div>'
+                    f'<div><div class="transaction-name">{description}</div>'
+                    f'<div class="transaction-caption">{html.escape(date_label)} · '
+                    f'{category_safe}</div></div></div>'
+                    f'<div class="transaction-amount {amount_class}">'
+                    f'{sign}{currency(amount)}</div></div>',
+                    unsafe_allow_html=True,
+                )
+        st.markdown('</div>', unsafe_allow_html=True)
+
+    with goals_col:
+        st.markdown('<div class="finguard-card">', unsafe_allow_html=True)
+        st.subheader("🎯 Savings Goals")
+        goals = get_savings_goals_for_user(user_id)
+        st.caption(f"{len(goals)} active goal{'s' if len(goals) != 1 else ''}")
+
+        with st.expander("＋ Add a savings goal", expanded=False):
+            with st.form("add_savings_goal_form", clear_on_submit=True):
+                goal_name = st.text_input("Goal name", placeholder="New apartment")
+                goal_icons = {
+                    "🏠 Home": "🏠",
+                    "✈️ Travel": "✈️",
+                    "🚗 Vehicle": "🚗",
+                    "📚 Education": "📚",
+                    "💼 Investment": "💼",
+                    "🎯 Other": "🎯",
+                }
+                goal_icon_label = st.selectbox("Goal type", list(goal_icons))
+                target_amount = st.number_input(
+                    "Target amount (₹)", min_value=1.0, value=25000.0, step=500.0
+                )
+                has_due_date = st.checkbox("Set a target date")
+                due_date_value = st.date_input(
+                    "Target date",
+                    value=(pd.Timestamp(date.today()) + pd.Timedelta(days=180)).date(),
+                )
+                create_goal = st.form_submit_button(
+                    "Create goal", type="primary", use_container_width=True
+                )
+            if create_goal:
+                try:
+                    add_savings_goal_for_user(
+                        user_id=user_id,
+                        name=goal_name,
+                        icon=goal_icons[goal_icon_label],
+                        target_amount=target_amount,
+                        current_amount=0,
+                        due_date=due_date_value.isoformat() if has_due_date else None,
+                    )
+                    st.success("Savings goal created.")
+                    st.rerun()
+                except (TypeError, ValueError) as error:
+                    st.error(str(error))
+
+        goal_colors = ["#10E88A", "#2F9BFF", "#B17BFF", "#FFC247", "#FB5D79"]
+        if not goals:
+            st.info("Create a goal and track your progress here.")
+        for goal_index, goal in enumerate(goals):
+            target = float(goal["target_amount"])
+            saved = float(goal["current_amount"])
+            progress = min(max(saved / target * 100, 0), 100) if target else 0
+            due_label = (
+                f"Target {pd.to_datetime(goal['due_date']).strftime('%b %Y')}"
+                if goal.get("due_date") else "No target date"
+            )
+            color = goal_colors[goal_index % len(goal_colors)]
+            goal_name_safe = html.escape(str(goal["name"]))
+            goal_icon_safe = html.escape(str(goal.get("icon", "🎯")))
+            st.markdown(
+                f'<div class="goal-row">'
+                f'<div class="goal-row-head"><span class="goal-name">'
+                f'{goal_icon_safe} {goal_name_safe}</span>'
+                f'<span class="goal-amount">{currency(saved)} / {currency(target)}</span></div>'
+                f'<div class="goal-track"><div class="goal-fill" '
+                f'style="width:{progress:.1f}%;background:{color}"></div></div>'
+                f'<div class="goal-caption">{progress:.0f}% complete · {due_label}</div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+            with st.expander(
+                f"💸 Update progress · {goal['name']}", expanded=False
+            ):
+                with st.form(f"update_goal_{goal['id']}"):
+                    saved_amount = st.number_input(
+                        "Amount saved so far (₹)",
+                        min_value=0.0,
+                        max_value=target,
+                        value=saved,
+                        step=100.0,
+                        key=f"goal_saved_{goal['id']}",
+                    )
+                    update_goal = st.form_submit_button("Save progress")
+                if update_goal:
+                    try:
+                        update_savings_goal_progress_for_user(
+                            user_id, goal["id"], saved_amount
+                        )
+                        st.success("Goal progress updated.")
+                        st.rerun()
+                    except ValueError as error:
+                        st.error(str(error))
+        st.markdown('</div>', unsafe_allow_html=True)
 # 12. ADD TRANSACTION PAGE
 # =====================================================
 
@@ -1047,6 +1483,8 @@ elif page == "Add Transaction":
 
 
 # =====================================================
+    render_transaction_csv_import(user_id)
+
 # 13. TRANSACTION HISTORY
 # =====================================================
 
@@ -1097,106 +1535,6 @@ elif page == "Transaction History":
             mime="text/csv",
         )
 
-        st.divider()
-        st.subheader("Import Transactions from CSV")
-        st.caption(
-            "Required columns: transaction_date, description, amount, transaction_type. "
-            "Optional: category, payment_method, notes."
-        )
-
-        uploaded_csv = st.file_uploader("Upload CSV file", type=["csv"], key="tx_csv_upload")
-        if uploaded_csv is not None:
-            try:
-                raw_df = pd.read_csv(uploaded_csv)
-                required_cols = {"transaction_date", "description", "amount", "transaction_type"}
-                missing_cols = required_cols - set(raw_df.columns)
-
-                if missing_cols:
-                    st.error(f"Missing required columns: {sorted(missing_cols)}")
-                else:
-                    work_df = raw_df.copy()
-                    work_df["parsed_date"] = pd.to_datetime(work_df["transaction_date"], errors="coerce")
-                    work_df["parsed_amount"] = pd.to_numeric(work_df["amount"], errors="coerce")
-                    work_df["clean_type"] = (
-                        work_df["transaction_type"]
-                        .astype(str)
-                        .str.strip()
-                        .str.lower()
-                        .replace({
-                            "credit": "income",
-                            "debit": "expense",
-                        })
-                    )
-                    work_df["clean_desc"] = work_df["description"].fillna("").astype(str).str.strip()
-
-                    valid_mask = (
-                        work_df["parsed_date"].notna()
-                        & work_df["parsed_amount"].notna()
-                        & (work_df["parsed_amount"] > 0)
-                        & work_df["clean_type"].isin(["income", "expense"])
-                        & (work_df["clean_desc"] != "")
-                    )
-
-                    accepted_df = work_df.loc[valid_mask].copy()
-                    rejected_count = int((~valid_mask).sum())
-
-                    st.write(f"Accepted rows: **{len(accepted_df)}** | Rejected rows: **{rejected_count}**")
-                    if not accepted_df.empty:
-                        st.dataframe(
-                            accepted_df[["transaction_date", "description", "amount", "transaction_type"]].head(20),
-                            hide_index=True,
-                            use_container_width=True,
-                        )
-                        if st.button("Confirm Import to My Account", type="primary"):
-                            imported_count = 0
-                            for _, row in accepted_df.iterrows():
-                                rule_category = smart_categorize(row["clean_desc"])
-                                provided_category = (
-                                    str(row["category"]).strip()
-                                    if "category" in work_df.columns and pd.notna(row["category"]) and str(row["category"]).strip()
-                                    else None
-                                )
-                                if (
-                                    provided_category
-                                    and provided_category.casefold() not in {
-                                        "uncategorized",
-                                        "auto-detect with ai",
-                                    }
-                                ):
-                                    cat_val = provided_category
-                                elif rule_category != "Uncategorized":
-                                    cat_val = rule_category
-                                else:
-                                    predicted_category, _ = predict_category(
-                                        row["clean_desc"],
-                                        row["clean_type"],
-                                    )
-                                    cat_val = predicted_category or "Uncategorized"
-                                pay_val = (
-                                    str(row["payment_method"]).strip()
-                                    if "payment_method" in work_df.columns and pd.notna(row["payment_method"]) and str(row["payment_method"]).strip()
-                                    else None
-                                )
-                                notes_val = (
-                                    str(row["notes"]).strip()
-                                    if "notes" in work_df.columns and pd.notna(row["notes"]) and str(row["notes"]).strip()
-                                    else None
-                                )
-                                add_transaction_for_user(
-                                    user_id=user_id,
-                                    transaction_date=row["parsed_date"].strftime("%Y-%m-%d"),
-                                    description=row["clean_desc"],
-                                    amount=float(row["parsed_amount"]),
-                                    transaction_type=row["clean_type"],
-                                    category=cat_val,
-                                    payment_method=pay_val,
-                                    notes=notes_val,
-                                )
-                                imported_count += 1
-                            st.success(f"Imported {imported_count} transaction(s) into your account.")
-                            st.rerun()
-            except Exception as err:
-                st.error(f"Could not read CSV file: {err}")
         st.divider()
         st.subheader("Edit a Transaction")
 

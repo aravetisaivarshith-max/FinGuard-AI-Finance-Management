@@ -96,6 +96,21 @@ def initialize_db():
         """)
 
         connection.execute("""
+            CREATE TABLE IF NOT EXISTS savings_goals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                icon TEXT NOT NULL DEFAULT '🎯',
+                target_amount REAL NOT NULL CHECK(target_amount > 0),
+                current_amount REAL NOT NULL DEFAULT 0
+                    CHECK(current_amount >= 0 AND current_amount <= target_amount),
+                due_date TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+        """)
+
+        connection.execute("""
             CREATE INDEX IF NOT EXISTS idx_transaction_date
             ON transactions(transaction_date)
         """)
@@ -488,6 +503,97 @@ def get_transactions_for_user(user_id):
 
         return [dict(row) for row in rows]
 
+    finally:
+        connection.close()
+
+
+def add_savings_goal_for_user(
+    user_id,
+    name,
+    target_amount,
+    current_amount=0,
+    icon="🎯",
+    due_date=None,
+):
+    name = str(name).strip()
+    target_amount = float(target_amount)
+    current_amount = float(current_amount)
+
+    if not name:
+        raise ValueError("Goal name cannot be empty.")
+    if not isfinite(target_amount) or target_amount <= 0:
+        raise ValueError("Target amount must be a positive number.")
+    if not isfinite(current_amount) or current_amount < 0:
+        raise ValueError("Current amount cannot be negative.")
+    if current_amount > target_amount:
+        raise ValueError("Current amount cannot be greater than the target.")
+    if due_date:
+        date.fromisoformat(str(due_date))
+
+    connection = get_connection()
+    try:
+        cursor = connection.execute(
+            """
+            INSERT INTO savings_goals (
+                user_id, name, icon, target_amount, current_amount, due_date
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (user_id, name, icon, target_amount, current_amount, due_date),
+        )
+        connection.commit()
+        return cursor.lastrowid
+    finally:
+        connection.close()
+
+
+def get_savings_goals_for_user(user_id):
+    connection = get_connection()
+    try:
+        rows = connection.execute(
+            """
+            SELECT id, name, icon, target_amount, current_amount, due_date
+            FROM savings_goals
+            WHERE user_id = ?
+            ORDER BY CASE WHEN due_date IS NULL THEN 1 ELSE 0 END, due_date, id
+            """,
+            (user_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        connection.close()
+
+
+def update_savings_goal_progress_for_user(user_id, goal_id, current_amount):
+    current_amount = float(current_amount)
+    if not isfinite(current_amount) or current_amount < 0:
+        raise ValueError("Current amount must be zero or more.")
+
+    connection = get_connection()
+    try:
+        goal = connection.execute(
+            """
+            SELECT target_amount
+            FROM savings_goals
+            WHERE id = ? AND user_id = ?
+            """,
+            (goal_id, user_id),
+        ).fetchone()
+        if goal is None:
+            return False
+        if current_amount > float(goal["target_amount"]):
+            raise ValueError("Current amount cannot be greater than the target.")
+
+        cursor = connection.execute(
+            """
+            UPDATE savings_goals
+            SET current_amount = ?
+            WHERE id = ? AND user_id = ?
+            """,
+            (current_amount, goal_id, user_id),
+        )
+        connection.commit()
+        return cursor.rowcount > 0
     finally:
         connection.close()
 def delete_transaction_for_user(user_id, transaction_id):
