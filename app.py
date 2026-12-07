@@ -1004,6 +1004,18 @@ def render_transaction_csv_import(user_id, recipient, smtp_settings):
 transactions = get_transactions_for_user(user_id)
 
 df = pd.DataFrame(transactions)
+for column in (
+    "id",
+    "transaction_date",
+    "description",
+    "amount",
+    "transaction_type",
+    "category",
+    "payment_method",
+    "notes",
+):
+    if column not in df.columns:
+        df[column] = pd.Series(dtype="object")
 
 
 # =====================================================
