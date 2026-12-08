@@ -3,6 +3,7 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import html
+import hashlib
 from src.scam_detector import analyze_scam_message
 import joblib
 import plotly.express as px
@@ -30,6 +31,8 @@ from src.database import (
     get_savings_goals_for_user,
     update_transaction_for_user,
     delete_transaction_for_user,
+    imported_statement_file_exists,
+    mark_statement_file_imported,
     save_fraud_assessment_for_user,
     get_fraud_assessments
 )
@@ -912,10 +915,10 @@ def render_transaction_statement_import(user_id, recipient, smtp_settings):
         st.success(import_notice)
     st.subheader("📥 Import a bank statement")
     st.caption(
-        "Upload a CSV, Excel workbook, or text-based PDF statement. SBI/YONO "
-        "date, narration, debit, credit, and running balance columns are supported. "
-        "The file is uploaded to FinGuard for parsing; imported rows are saved "
-        "in your app account, without using a third-party parser."
+        "Upload a CSV, Excel workbook, or text-based PDF statement. Import uses "
+        "only the transaction date and debit/credit amounts; account-holder details "
+        "and narration are ignored. The file is uploaded to FinGuard for parsing, "
+        "without using a third-party parser."
     )
     uploaded_statement = st.file_uploader(
         "Choose a statement file",
@@ -934,10 +937,16 @@ def render_transaction_statement_import(user_id, recipient, smtp_settings):
             help="Used to open the uploaded PDF; it is not saved with imported transactions.",
         )
 
+    file_bytes = uploaded_statement.getvalue()
+    file_hash = hashlib.sha256(file_bytes).hexdigest()
+    if imported_statement_file_exists(user_id, file_hash):
+        st.info("This exact statement file was already imported for your account.")
+        return
+
     try:
         parsed_rows, rejected_count = parse_statement_file(
             uploaded_statement.name,
-            uploaded_statement.getvalue(),
+            file_bytes,
             pdf_password,
         )
     except ValueError as error:
@@ -956,67 +965,35 @@ def render_transaction_statement_import(user_id, recipient, smtp_settings):
             st.caption(f"Skipped {rejected_count} rows that could not be read as transactions.")
         return
 
-    existing_rows = get_transactions_for_user(user_id)
-
-    def balance_fingerprint(row):
-        balance = row.get("account_balance")
-        if balance is None or pd.isna(balance):
-            return None
-        return (
-            str(row.get("transaction_date", "")),
-            " ".join(str(row.get("description", "")).casefold().split()),
-            round(float(row.get("amount", 0)), 2),
-            str(row.get("transaction_type", "")),
-            round(float(balance), 2),
-        )
-
-    existing_fingerprints = {
-        fingerprint
-        for row in existing_rows
-        if (fingerprint := balance_fingerprint(row)) is not None
-    }
-    candidate_rows = []
-    duplicate_count = 0
-    for row in parsed_rows:
-        fingerprint = balance_fingerprint(row)
-        if fingerprint is not None and fingerprint in existing_fingerprints:
-            duplicate_count += 1
-            continue
-        if fingerprint is not None:
-            existing_fingerprints.add(fingerprint)
-        candidate_rows.append(row)
+    candidate_rows = parsed_rows
 
     st.write(
         f"Found **{len(parsed_rows)}** transactions · **{rejected_count}** rows skipped"
     )
-    if duplicate_count:
-        st.info(
-            f"Skipping {duplicate_count} exact transaction row(s) already imported "
-            "with the same balance."
-        )
     if not candidate_rows:
         st.success("All readable transactions from this statement are already imported.")
         return
 
-    preview_df = pd.DataFrame(candidate_rows).rename(
-        columns={
-            "transaction_date": "Date",
-            "description": "Description",
-            "amount": "Amount",
-            "transaction_type": "Type",
-            "account_balance": "Balance after transaction",
-        }
+    preview_df = pd.DataFrame(
+        [
+            {
+                "Date": row["transaction_date"],
+                "Debit amount": (
+                    f"₹{row['amount']:,.2f}"
+                    if row["transaction_type"] == "expense"
+                    else ""
+                ),
+                "Credit amount": (
+                    f"₹{row['amount']:,.2f}"
+                    if row["transaction_type"] == "income"
+                    else ""
+                ),
+            }
+            for row in candidate_rows
+        ]
     )
     st.dataframe(
-        preview_df[
-            [
-                "Date",
-                "Description",
-                "Amount",
-                "Type",
-                "Balance after transaction",
-            ]
-        ],
+        preview_df,
         hide_index=True,
         width="stretch",
     )
@@ -1029,38 +1006,22 @@ def render_transaction_statement_import(user_id, recipient, smtp_settings):
 
     imported_count = 0
     for row in candidate_rows:
-        clean_desc = str(row["description"]).strip()
         clean_type = str(row["transaction_type"]).strip().casefold()
-        rule_category = smart_categorize(clean_desc)
-        provided_category = row.get("category")
-
-        if (
-            provided_category
-            and provided_category.casefold()
-            not in {"uncategorized", "auto-detect with ai"}
-        ):
-            category = provided_category
-        elif rule_category != "Uncategorized":
-            category = rule_category
-        else:
-            suggested_category, _ = predict_category(clean_desc, clean_type)
-            category = suggested_category or "Uncategorized"
-
         add_transaction_for_user(
             user_id=user_id,
             transaction_date=row["transaction_date"],
-            description=clean_desc,
+            description=f"SBI {clean_type}",
             amount=float(row["amount"]),
             transaction_type=clean_type,
-            category=category,
-            payment_method=row.get("payment_method"),
-            notes=row.get("notes"),
-            account_balance=row.get("account_balance"),
+            category="Uncategorized",
+            account_balance=None,
         )
         imported_count += 1
 
+    mark_statement_file_imported(user_id, file_hash)
+
     st.session_state["statement_import_notice"] = (
-        f"Imported {imported_count} transaction(s), including available running balances."
+        f"Imported {imported_count} transaction(s)."
     )
     evaluate_goal_notifications(user_id, recipient, smtp_settings)
     st.rerun()
@@ -1746,11 +1707,6 @@ elif page == "Transaction History":
             "notes",
             pd.Series(index=display_df.index, dtype="object"),
         ).fillna("")
-        display_df["Balance after transaction"] = display_df.get(
-            "account_balance",
-            pd.Series(index=display_df.index, dtype="object"),
-        ).map(lambda value: "—" if pd.isna(value) else f"₹{value:,.2f}")
-
         st.dataframe(
             display_df[
                 [
@@ -1761,7 +1717,6 @@ elif page == "Transaction History":
                     "transaction_type",
                     "category",
                     "payment_method",
-                    "Balance after transaction",
                     "notes",
                 ]
             ],

@@ -149,6 +149,17 @@ def initialize_db():
         """)
 
         connection.execute("""
+            CREATE TABLE IF NOT EXISTS imported_statement_files (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                file_hash TEXT NOT NULL,
+                imported_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+                UNIQUE(user_id, file_hash)
+            )
+        """)
+
+        connection.execute("""
             CREATE INDEX IF NOT EXISTS idx_transaction_date
             ON transactions(transaction_date)
         """)
@@ -551,6 +562,30 @@ def get_transactions_for_user(user_id):
 
         return [dict(row) for row in rows]
 
+    finally:
+        connection.close()
+
+
+def imported_statement_file_exists(user_id, file_hash):
+    connection = get_connection()
+    try:
+        row = connection.execute(
+            "SELECT 1 FROM imported_statement_files WHERE user_id = ? AND file_hash = ?",
+            (user_id, file_hash),
+        ).fetchone()
+        return row is not None
+    finally:
+        connection.close()
+
+
+def mark_statement_file_imported(user_id, file_hash):
+    connection = get_connection()
+    try:
+        connection.execute(
+            "INSERT OR IGNORE INTO imported_statement_files (user_id, file_hash) VALUES (?, ?)",
+            (user_id, file_hash),
+        )
+        connection.commit()
     finally:
         connection.close()
 
