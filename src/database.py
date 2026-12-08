@@ -60,11 +60,21 @@ def initialize_db():
 
                 notes TEXT,
 
+                account_balance REAL,
+
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
 
                 FOREIGN KEY (user_id) REFERENCES users(id)
             )
         """)
+
+        transaction_columns = connection.execute(
+            "PRAGMA table_info(transactions)"
+        ).fetchall()
+        if "account_balance" not in [column["name"] for column in transaction_columns]:
+            connection.execute(
+                "ALTER TABLE transactions ADD COLUMN account_balance REAL"
+            )
 
         connection.execute("""
             CREATE TABLE IF NOT EXISTS fraud_assessments (
@@ -162,7 +172,8 @@ def add_transaction(
     transaction_type,
     category="Uncategorized",
     payment_method=None,
-    notes=None
+    notes=None,
+    account_balance=None,
 ):
 
     description = description.strip()
@@ -197,9 +208,10 @@ def add_transaction(
                 transaction_type,
                 category,
                 payment_method,
-                notes
+                notes,
+                account_balance
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 transaction_date,
@@ -208,7 +220,8 @@ def add_transaction(
                 transaction_type,
                 category,
                 payment_method,
-                notes
+                notes,
+                account_balance,
             )
         )
 
@@ -480,12 +493,17 @@ def add_transaction_for_user(
     transaction_type,
     category="Uncategorized",
     payment_method=None,
-    notes=None
+    notes=None,
+    account_balance=None,
 ):
     amount = float(amount)
 
     if not isfinite(amount) or amount <= 0:
         raise ValueError("Amount must be a positive finite number.")
+    if account_balance is not None:
+        account_balance = float(account_balance)
+        if not isfinite(account_balance):
+            raise ValueError("Account balance must be a finite number.")
 
     connection = get_connection()
 
@@ -499,9 +517,10 @@ def add_transaction_for_user(
                 transaction_type,
                 category,
                 payment_method,
-                notes
+                notes,
+                account_balance
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             user_id,
             transaction_date,
@@ -510,7 +529,8 @@ def add_transaction_for_user(
             transaction_type,
             category,
             payment_method,
-            notes
+            notes,
+            account_balance,
         ))
 
         connection.commit()

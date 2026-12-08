@@ -9,7 +9,11 @@ import plotly.express as px
 from src.database import get_or_create_user
 from src.category_rules import smart_categorize
 from src.goal_notifications import evaluate_goal_notifications
-from src.email_notifications import email_settings_ready, send_email_notification
+from src.statement_import import parse_statement_file
+from src.email_notifications import (
+    email_settings_ready,
+    send_email_notification_detailed,
+)
 from src.activity_monitor import (
     find_possible_duplicates,
     analyze_daily_frequency,
@@ -901,130 +905,166 @@ def render_goal_alerts(notification_state):
             )
 
 
-def render_transaction_csv_import(user_id, recipient, smtp_settings):
+def render_transaction_statement_import(user_id, recipient, smtp_settings):
     st.divider()
-    st.subheader("📥 Import transactions from CSV")
+    import_notice = st.session_state.pop("statement_import_notice", None)
+    if import_notice:
+        st.success(import_notice)
+    st.subheader("📥 Import a bank statement")
     st.caption(
-        "Required columns: transaction_date, description, amount, "
-        "transaction_type. Optional: category, payment_method, notes."
+        "Upload a CSV, Excel workbook, or text-based PDF statement. SBI/YONO "
+        "date, narration, debit, credit, and running balance columns are supported. "
+        "The file is uploaded to FinGuard for parsing; imported rows are saved "
+        "in your app account, without using a third-party parser."
     )
-    uploaded_csv = st.file_uploader(
-        "Choose a CSV file",
-        type=["csv"],
-        key="add_transaction_csv_upload",
+    uploaded_statement = st.file_uploader(
+        "Choose a statement file",
+        type=["csv", "xlsx", "xls", "pdf"],
+        key="add_transaction_statement_upload",
     )
-    if uploaded_csv is None:
+    if uploaded_statement is None:
         return
 
+    pdf_password = ""
+    if uploaded_statement.name.casefold().endswith(".pdf"):
+        pdf_password = st.text_input(
+            "PDF password, if required",
+            type="password",
+            key="sbi_statement_pdf_password",
+            help="Used to open the uploaded PDF; it is not saved with imported transactions.",
+        )
+
     try:
-        raw_df = pd.read_csv(uploaded_csv)
-        required_columns = {
-            "transaction_date",
-            "description",
-            "amount",
-            "transaction_type",
+        parsed_rows, rejected_count = parse_statement_file(
+            uploaded_statement.name,
+            uploaded_statement.getvalue(),
+            pdf_password,
+        )
+    except ValueError as error:
+        st.error(str(error))
+        return
+    except Exception:
+        st.error(
+            "Could not read this statement. Check the PDF password if needed, "
+            "or try an Excel/CSV export. Scanned-image PDFs are not supported."
+        )
+        return
+
+    if not parsed_rows:
+        st.warning("No transaction rows were found in this statement.")
+        if rejected_count:
+            st.caption(f"Skipped {rejected_count} rows that could not be read as transactions.")
+        return
+
+    existing_rows = get_transactions_for_user(user_id)
+
+    def balance_fingerprint(row):
+        balance = row.get("account_balance")
+        if balance is None or pd.isna(balance):
+            return None
+        return (
+            str(row.get("transaction_date", "")),
+            " ".join(str(row.get("description", "")).casefold().split()),
+            round(float(row.get("amount", 0)), 2),
+            str(row.get("transaction_type", "")),
+            round(float(balance), 2),
+        )
+
+    existing_fingerprints = {
+        fingerprint
+        for row in existing_rows
+        if (fingerprint := balance_fingerprint(row)) is not None
+    }
+    candidate_rows = []
+    duplicate_count = 0
+    for row in parsed_rows:
+        fingerprint = balance_fingerprint(row)
+        if fingerprint is not None and fingerprint in existing_fingerprints:
+            duplicate_count += 1
+            continue
+        if fingerprint is not None:
+            existing_fingerprints.add(fingerprint)
+        candidate_rows.append(row)
+
+    st.write(
+        f"Found **{len(parsed_rows)}** transactions · **{rejected_count}** rows skipped"
+    )
+    if duplicate_count:
+        st.info(
+            f"Skipping {duplicate_count} exact transaction row(s) already imported "
+            "with the same balance."
+        )
+    if not candidate_rows:
+        st.success("All readable transactions from this statement are already imported.")
+        return
+
+    preview_df = pd.DataFrame(candidate_rows).rename(
+        columns={
+            "transaction_date": "Date",
+            "description": "Description",
+            "amount": "Amount",
+            "transaction_type": "Type",
+            "account_balance": "Balance after transaction",
         }
-        missing_columns = required_columns - set(raw_df.columns)
-        if missing_columns:
-            st.error(f"Missing required columns: {sorted(missing_columns)}")
-            return
+    )
+    st.dataframe(
+        preview_df[
+            [
+                "Date",
+                "Description",
+                "Amount",
+                "Type",
+                "Balance after transaction",
+            ]
+        ],
+        hide_index=True,
+        width="stretch",
+    )
+    if not st.button(
+        f"Import {len(candidate_rows)} transaction(s)",
+        type="primary",
+        key="confirm_add_transaction_statement_import",
+    ):
+        return
 
-        work_df = raw_df.copy()
-        work_df["parsed_date"] = pd.to_datetime(
-            work_df["transaction_date"], errors="coerce"
-        )
-        work_df["parsed_amount"] = pd.to_numeric(
-            work_df["amount"], errors="coerce"
-        )
-        work_df["clean_type"] = (
-            work_df["transaction_type"]
-            .astype(str)
-            .str.strip()
-            .str.lower()
-            .replace({"credit": "income", "debit": "expense"})
-        )
-        work_df["clean_desc"] = (
-            work_df["description"].fillna("").astype(str).str.strip()
-        )
-        valid_rows = (
-            work_df["parsed_date"].notna()
-            & work_df["parsed_amount"].notna()
-            & work_df["parsed_amount"].gt(0)
-            & work_df["clean_type"].isin(["income", "expense"])
-            & work_df["clean_desc"].ne("")
-        )
-        accepted_rows = work_df.loc[valid_rows].copy()
-        rejected_count = int((~valid_rows).sum())
+    imported_count = 0
+    for row in candidate_rows:
+        clean_desc = str(row["description"]).strip()
+        clean_type = str(row["transaction_type"]).strip().casefold()
+        rule_category = smart_categorize(clean_desc)
+        provided_category = row.get("category")
 
-        st.write(
-            f"Ready to import **{len(accepted_rows)}** rows · "
-            f"**{rejected_count}** rows need correction."
-        )
-        if accepted_rows.empty:
-            return
-
-        st.dataframe(
-            accepted_rows[
-                ["transaction_date", "description", "amount", "transaction_type"]
-            ].head(20),
-            hide_index=True,
-            use_container_width=True,
-        )
-        if not st.button(
-            "Import valid transactions",
-            type="primary",
-            key="confirm_add_transaction_csv_import",
+        if (
+            provided_category
+            and provided_category.casefold()
+            not in {"uncategorized", "auto-detect with ai"}
         ):
-            return
+            category = provided_category
+        elif rule_category != "Uncategorized":
+            category = rule_category
+        else:
+            suggested_category, _ = predict_category(clean_desc, clean_type)
+            category = suggested_category or "Uncategorized"
 
-        imported_count = 0
-        for _, row in accepted_rows.iterrows():
-            rule_category = smart_categorize(row["clean_desc"])
-            provided_category = None
-            if "category" in work_df.columns and pd.notna(row.get("category")):
-                provided_category = str(row["category"]).strip() or None
+        add_transaction_for_user(
+            user_id=user_id,
+            transaction_date=row["transaction_date"],
+            description=clean_desc,
+            amount=float(row["amount"]),
+            transaction_type=clean_type,
+            category=category,
+            payment_method=row.get("payment_method"),
+            notes=row.get("notes"),
+            account_balance=row.get("account_balance"),
+        )
+        imported_count += 1
 
-            if (
-                provided_category
-                and provided_category.casefold()
-                not in {"uncategorized", "auto-detect with ai"}
-            ):
-                category = provided_category
-            elif rule_category != "Uncategorized":
-                category = rule_category
-            else:
-                suggested_category, _ = predict_category(
-                    row["clean_desc"], row["clean_type"]
-                )
-                category = suggested_category or "Uncategorized"
+    st.session_state["statement_import_notice"] = (
+        f"Imported {imported_count} transaction(s), including available running balances."
+    )
+    evaluate_goal_notifications(user_id, recipient, smtp_settings)
+    st.rerun()
 
-            payment_method = None
-            if "payment_method" in work_df.columns and pd.notna(row.get("payment_method")):
-                payment_method = str(row["payment_method"]).strip() or None
-            notes = None
-            if "notes" in work_df.columns and pd.notna(row.get("notes")):
-                notes = str(row["notes"]).strip() or None
-
-            add_transaction_for_user(
-                user_id=user_id,
-                transaction_date=row["parsed_date"].strftime("%Y-%m-%d"),
-                description=row["clean_desc"],
-                amount=float(row["parsed_amount"]),
-                transaction_type=row["clean_type"],
-                category=category,
-                payment_method=payment_method,
-                notes=notes,
-            )
-            imported_count += 1
-
-        st.success(f"Imported {imported_count} transaction(s).")
-        evaluate_goal_notifications(user_id, recipient, smtp_settings)
-        st.rerun()
-    except Exception as error:
-        st.error(f"Could not import this CSV: {error}")
-
-
-# =====================================================
 # 9. LOAD TRANSACTION DATA
 # =====================================================
 
@@ -1040,6 +1080,7 @@ for column in (
     "category",
     "payment_method",
     "notes",
+    "account_balance",
 ):
     if column not in df.columns:
         df[column] = pd.Series(dtype="object")
@@ -1353,6 +1394,9 @@ elif page == "Goals":
 
     with st.expander("Test goal email delivery", expanded=False):
         st.caption(
+            "Goal alerts also appear on this page. Email delivery is sent separately."
+        )
+        st.caption(
             f"This sends a test message to your signed-in address: {google_email}"
         )
         if not email_settings_ready(email_settings):
@@ -1361,7 +1405,7 @@ elif page == "Goals":
                 "and smtp_password in Streamlit Secrets first."
             )
         elif st.button("Send test email", key="send_goal_email_test"):
-            sent = send_email_notification(
+            sent, diagnostic = send_email_notification_detailed(
                 email_settings,
                 google_email,
                 "FinGuard AI email test",
@@ -1370,10 +1414,7 @@ elif page == "Goals":
             if sent:
                 st.success("The email server accepted the test message.")
             else:
-                st.error(
-                    "The test email could not be sent. Check the SMTP settings "
-                    "and Manage app → Logs for the failure type."
-                )
+                st.error(f"The test email could not be sent. {diagnostic}")
 
     monthly_income = goal_notification_state["monthly_income"]
     monthly_expenses = goal_notification_state["monthly_expenses"]
@@ -1675,7 +1716,7 @@ elif page == "Add Transaction":
 
 
 # =====================================================
-    render_transaction_csv_import(user_id, google_email, email_settings)
+    render_transaction_statement_import(user_id, google_email, email_settings)
 
 # 13. TRANSACTION HISTORY
 # =====================================================
@@ -1705,6 +1746,10 @@ elif page == "Transaction History":
             "notes",
             pd.Series(index=display_df.index, dtype="object"),
         ).fillna("")
+        display_df["Balance after transaction"] = display_df.get(
+            "account_balance",
+            pd.Series(index=display_df.index, dtype="object"),
+        ).map(lambda value: "—" if pd.isna(value) else f"₹{value:,.2f}")
 
         st.dataframe(
             display_df[
@@ -1716,6 +1761,7 @@ elif page == "Transaction History":
                     "transaction_type",
                     "category",
                     "payment_method",
+                    "Balance after transaction",
                     "notes",
                 ]
             ],
