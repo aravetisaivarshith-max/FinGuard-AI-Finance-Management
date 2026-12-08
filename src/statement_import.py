@@ -346,6 +346,33 @@ def _pdf_positioned_rows(file_bytes, password):
             ]
             header_bottom = max(word.get("bottom", word["top"]) for word in header_words)
 
+            def finish_transaction(transaction):
+                nonlocal rejected
+                if transaction is None:
+                    return
+                debit_text = " ".join(word.get("text", "") for word in transaction["debit"])
+                credit_text = " ".join(word.get("text", "") for word in transaction["credit"])
+                debit, _ = _parse_money(debit_text)
+                credit, _ = _parse_money(credit_text)
+                added_row = False
+                for amount, transaction_type in ((debit, "expense"), (credit, "income")):
+                    if amount is None or amount <= 0:
+                        continue
+                    rows.append({
+                        "transaction_date": transaction["date"],
+                        "description": f"SBI {transaction_type}",
+                        "amount": float(amount),
+                        "transaction_type": transaction_type,
+                        "account_balance": None,
+                        "category": None,
+                        "payment_method": None,
+                        "notes": None,
+                    })
+                    added_row = True
+                if not added_row:
+                    rejected += 1
+
+            current_transaction = None
             for line in lines:
                 if line["top"] <= header_bottom:
                     continue
@@ -360,30 +387,18 @@ def _pdf_positioned_rows(file_bytes, password):
                 date_text = " ".join(word.get("text", "") for word in cells.get(selected_date_column, []))
                 date_match = date_pattern.search(date_text)
                 transaction_date = _parse_date(date_match.group(0)) if date_match else None
-                if not transaction_date:
-                    continue
+                if transaction_date:
+                    finish_transaction(current_transaction)
+                    current_transaction = {
+                        "date": transaction_date,
+                        "debit": [],
+                        "credit": [],
+                    }
+                if current_transaction is not None:
+                    current_transaction["debit"].extend(cells.get("debit", []))
+                    current_transaction["credit"].extend(cells.get("credit", []))
 
-                debit_text = " ".join(word.get("text", "") for word in cells.get("debit", []))
-                credit_text = " ".join(word.get("text", "") for word in cells.get("credit", []))
-                debit, _ = _parse_money(debit_text)
-                credit, _ = _parse_money(credit_text)
-                added_row = False
-                for amount, transaction_type in ((debit, "expense"), (credit, "income")):
-                    if amount is None or amount <= 0:
-                        continue
-                    rows.append({
-                        "transaction_date": transaction_date,
-                        "description": f"SBI {transaction_type}",
-                        "amount": float(amount),
-                        "transaction_type": transaction_type,
-                        "account_balance": None,
-                        "category": None,
-                        "payment_method": None,
-                        "notes": None,
-                    })
-                    added_row = True
-                if not added_row:
-                    rejected += 1
+            finish_transaction(current_transaction)
 
     return rows, rejected
 
@@ -448,6 +463,11 @@ def parse_statement_file(filename, file_bytes, pdf_password="", excel_password="
         for frame in sheets.values():
             tables.extend(_tables_from_frame(frame))
     elif suffix == "pdf":
+        positioned_rows, positioned_rejected = _pdf_positioned_rows(
+            file_bytes, pdf_password
+        )
+        if positioned_rows:
+            return positioned_rows, positioned_rejected
         tables = _pdf_tables(file_bytes, pdf_password)
     else:
         raise ValueError("Choose a CSV, Excel (.xlsx/.xls), or PDF statement.")
@@ -458,10 +478,6 @@ def parse_statement_file(filename, file_bytes, pdf_password="", excel_password="
         rows, rejected_count = _normalise_records(headers, mapping, records)
         all_rows.extend(rows)
         rejected += rejected_count
-
-    if suffix == "pdf" and not all_rows:
-        all_rows, positioned_rejected = _pdf_positioned_rows(file_bytes, pdf_password)
-        rejected += positioned_rejected
 
     if not all_rows and not tables:
         raise ValueError(
