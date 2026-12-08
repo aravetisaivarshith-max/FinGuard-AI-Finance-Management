@@ -388,7 +388,55 @@ def _pdf_positioned_rows(file_bytes, password):
     return rows, rejected
 
 
-def parse_statement_file(filename, file_bytes, pdf_password=""):
+def _read_excel_sheets(file_bytes, password):
+    try:
+        return pd.read_excel(
+            BytesIO(file_bytes), sheet_name=None, header=None, dtype=object
+        )
+    except Exception:
+        pass
+
+    try:
+        import msoffcrypto
+
+        encrypted_file = msoffcrypto.OfficeFile(BytesIO(file_bytes))
+        if not encrypted_file.is_encrypted():
+            raise ValueError(
+                "Could not open this Excel workbook. Please upload a valid .xlsx or .xls export."
+            )
+        if not password:
+            raise ValueError(
+                "This Excel workbook is password-protected. Enter its password above."
+            )
+
+        try:
+            encrypted_file.load_key(password=password, verify_password=True)
+            decrypted_file = BytesIO()
+            encrypted_file.decrypt(decrypted_file)
+        except Exception as error:
+            raise ValueError(
+                "Could not unlock this Excel workbook. Check its password and try again."
+            ) from error
+
+        decrypted_file.seek(0)
+        try:
+            return pd.read_excel(
+                decrypted_file, sheet_name=None, header=None, dtype=object
+            )
+        except Exception as error:
+            raise ValueError(
+                "The workbook was unlocked, but its sheets could not be read. "
+                "Try downloading the statement again from YONO."
+            ) from error
+    except ValueError:
+        raise
+    except Exception as error:
+        raise ValueError(
+            "Could not read this Excel workbook. If it is password-protected, enter its password above."
+        ) from error
+
+
+def parse_statement_file(filename, file_bytes, pdf_password="", excel_password=""):
     """Return normalized rows and a count of transaction-like rows we skipped."""
     suffix = str(filename).casefold().rsplit(".", 1)[-1]
     tables = []
@@ -396,7 +444,7 @@ def parse_statement_file(filename, file_bytes, pdf_password=""):
         frame = pd.read_csv(BytesIO(file_bytes), header=None, dtype=object)
         tables.extend(_tables_from_frame(frame))
     elif suffix in {"xlsx", "xls"}:
-        sheets = pd.read_excel(BytesIO(file_bytes), sheet_name=None, header=None, dtype=object)
+        sheets = _read_excel_sheets(file_bytes, excel_password)
         for frame in sheets.values():
             tables.extend(_tables_from_frame(frame))
     elif suffix == "pdf":

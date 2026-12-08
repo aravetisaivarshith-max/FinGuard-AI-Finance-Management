@@ -928,13 +928,22 @@ def render_transaction_statement_import(user_id, recipient, smtp_settings):
     if uploaded_statement is None:
         return
 
+    file_suffix = uploaded_statement.name.casefold().rsplit(".", 1)[-1]
     pdf_password = ""
-    if uploaded_statement.name.casefold().endswith(".pdf"):
+    excel_password = ""
+    if file_suffix == "pdf":
         pdf_password = st.text_input(
             "PDF password, if required",
             type="password",
             key="sbi_statement_pdf_password",
             help="Used to open the uploaded PDF; it is not saved with imported transactions.",
+        )
+    elif file_suffix in {"xlsx", "xls"}:
+        excel_password = st.text_input(
+            "Excel workbook password, if required",
+            type="password",
+            key="sbi_statement_excel_password",
+            help="Used to open the workbook; it is not saved with imported transactions.",
         )
 
     file_bytes = uploaded_statement.getvalue()
@@ -948,15 +957,23 @@ def render_transaction_statement_import(user_id, recipient, smtp_settings):
             uploaded_statement.name,
             file_bytes,
             pdf_password,
+            excel_password,
         )
     except ValueError as error:
         st.error(str(error))
         return
     except Exception:
-        st.error(
-            "Could not read this statement. Check the PDF password if needed, "
-            "or try an Excel/CSV export. Scanned-image PDFs are not supported."
-        )
+        if file_suffix == "pdf":
+            st.error(
+                "Could not read this PDF. Check its password, or use a text-based PDF. "
+                "Scanned-image PDFs are not supported."
+            )
+        elif file_suffix in {"xlsx", "xls"}:
+            st.error(
+                "Could not read this Excel workbook. Check its password or upload a valid export."
+            )
+        else:
+            st.error("Could not read this CSV file. Check that it is a valid export.")
         return
 
     if not parsed_rows:

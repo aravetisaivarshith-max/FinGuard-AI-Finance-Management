@@ -9,3 +9,4 @@ httpx
 openpyxl
 xlrd
 pdfplumber
+msoffcrypto-tool
