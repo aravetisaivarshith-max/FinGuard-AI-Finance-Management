@@ -41,10 +41,15 @@ from src.database import (
     get_category_budgets_for_user,
     save_category_budget_for_user,
     delete_category_budget_for_user,
+    add_planned_expense_for_user,
+    get_planned_expenses_for_user,
+    complete_planned_expense_for_user,
+    cancel_planned_expense_for_user,
 )
 
 from src.fraud_detection import create_fraud_features
 from src.finance_features import pay_cycle_window, find_recurring_expenses
+from src.planned_expense_notifications import process_planned_expense_reminders
 
 
 # =====================================================
@@ -1098,18 +1103,98 @@ goal_notification_state = evaluate_goal_notifications(
     google_email,
     email_settings,
 )
+planned_expense_reminder_state = process_planned_expense_reminders(
+    user_id,
+    google_email,
+    email_settings,
+)
+if planned_expense_reminder_state["emails_sent"]:
+    st.sidebar.success(
+        f"Sent {planned_expense_reminder_state['emails_sent']} planned expense reminder email(s)."
+    )
+if planned_expense_reminder_state["email_unconfigured"]:
+    st.sidebar.warning("An expense email reminder is due, but SMTP settings are not configured.")
+for reminder_failure in planned_expense_reminder_state["failures"]:
+    st.sidebar.error(
+        f"Expense reminder email failed: {reminder_failure['diagnostic']}"
+    )
 
 
-def render_spending_calendar(transactions, currency):
+def render_spending_calendar(user_id, transactions, currency, recipient):
     st.title("📅 Spending Calendar")
-    st.caption("A color-coded view of daily expenses and income for the selected month.")
+    st.caption("Color-coded daily activity, including expenses you have scheduled for later.")
+    notice = st.session_state.pop("planned_expense_notice", None)
+    if notice:
+        st.success(notice)
+
+    with st.expander("＋ Add an upcoming expense", expanded=False):
+        st.caption(f"Email reminders go to your signed-in address ({recipient}) when enabled.")
+        st.caption("FinGuard checks due reminders when the app runs. It may send late if you do not open the app on the reminder date.")
+        if not email_settings_ready(email_settings):
+            st.warning("SMTP is not configured, so email reminders will wait until valid mail settings are available.")
+        with st.form("planned_expense_form", clear_on_submit=True):
+            first_row = st.columns([2, 1, 1])
+            with first_row[0]:
+                expense_title = st.text_input("Expense name", placeholder="Phone bill")
+            with first_row[1]:
+                expense_amount = st.number_input("Amount (₹)", min_value=0.01, value=500.0, step=100.0)
+            with first_row[2]:
+                due_date = st.date_input(
+                    "Due date",
+                    value=date.today() + timedelta(days=1),
+                    min_value=date.today(),
+                )
+            second_row = st.columns([1, 1, 1])
+            with second_row[0]:
+                expense_category = st.selectbox(
+                    "Category",
+                    ["Bills", "Subscriptions", "Housing", "Healthcare", "Transportation", "Education", "Other"],
+                )
+            with second_row[1]:
+                reminder_choice = st.selectbox(
+                    "Email reminder",
+                    [(0, "On the due date"), (1, "1 day before"), (3, "3 days before"), (7, "7 days before")],
+                    format_func=lambda choice: choice[1],
+                )
+            with second_row[2]:
+                send_email = st.checkbox("Email me a reminder", value=True)
+            add_expense = st.form_submit_button("Add to calendar", type="primary")
+
+        if add_expense:
+            try:
+                add_planned_expense_for_user(
+                    user_id=user_id,
+                    title=expense_title,
+                    amount=expense_amount,
+                    due_date=due_date,
+                    category=expense_category,
+                    reminder_days_before=reminder_choice[0],
+                    email_reminder=send_email,
+                )
+                st.session_state["planned_expense_notice"] = (
+                    f"{expense_title.strip()} added to the calendar."
+                )
+                st.session_state["spending_calendar_month"] = due_date.month
+                st.session_state["spending_calendar_year"] = due_date.year
+                st.session_state["spending_calendar_selected_day"] = due_date
+                st.rerun()
+            except ValueError as error:
+                st.error(str(error))
+
+    planned_expenses = get_planned_expenses_for_user(user_id)
 
     dates = pd.to_datetime(
         [row.get("transaction_date") for row in transactions], errors="coerce"
     )
     valid_dates = dates.dropna()
-    first_year = int(valid_dates.year.min()) if not valid_dates.empty else date.today().year
-    last_year = max(date.today().year, int(valid_dates.year.max())) if not valid_dates.empty else date.today().year
+    available_years = [date.today().year]
+    if not valid_dates.empty:
+        available_years.extend(int(year) for year in valid_dates.year.unique())
+    available_years.extend(
+        date.fromisoformat(item["due_date"]).year for item in planned_expenses
+    )
+    first_year = min(available_years)
+    last_year = max(available_years)
     years = list(range(max(first_year, last_year - 8), last_year + 1))
     default_year = date.today().year if date.today().year in years else years[-1]
     month_col, year_col = st.columns([1, 1])
@@ -1129,6 +1214,11 @@ def render_spending_calendar(transactions, currency):
     month_end = date(selected_year, selected_month, calendar.monthrange(selected_year, selected_month)[1])
     month_rows = []
     daily_totals = {}
+    planned_by_day = {}
+    for planned in planned_expenses:
+        planned_date = date.fromisoformat(planned["due_date"])
+        if planned_date.year == selected_year and planned_date.month == selected_month:
+            planned_by_day.setdefault(planned_date.day, []).append(planned)
     for row in transactions:
         transaction_day = pd.to_datetime(row.get("transaction_date"), errors="coerce")
         if pd.isna(transaction_day) or transaction_day.year != selected_year or transaction_day.month != selected_month:
@@ -1148,7 +1238,7 @@ def render_spending_calendar(transactions, currency):
     metric_cols[0].metric("Income", currency(total_income))
     metric_cols[1].metric("Expenses", currency(total_expenses))
     metric_cols[2].metric("Net for month", currency(total_income - total_expenses))
-    st.caption("More intense teal shading means higher spending. A green amount marks income.")
+    st.caption("Teal intensity shows recorded spending; amber markers show planned expenses; green shows income.")
 
     max_expense = max((totals["expense"] for totals in daily_totals.values()), default=0.0)
     weekdays = st.columns(7, gap="small")
@@ -1162,16 +1252,25 @@ def render_spending_calendar(transactions, currency):
                 column.markdown("<div style='height:88px'></div>", unsafe_allow_html=True)
                 continue
             totals = daily_totals.get(day_number, {"income": 0.0, "expense": 0.0})
+            planned_on_day = planned_by_day.get(day_number, [])
+            planned_total = sum(float(item["amount"]) for item in planned_on_day)
             intensity = totals["expense"] / max_expense if max_expense else 0.0
             opacity = 0.07 + intensity * 0.28 if totals["expense"] else 0.035
-            column.markdown(
-                f"<div style='min-height:88px;padding:8px;border-radius:12px;"
+            planned_line = (
+                f"<br><span style='font-size:11px;color:#ffd166'>📌 "
+                f"{currency(planned_total)} planned</span>"
+                if planned_on_day else ""
+            )
+            min_height = "105px" if planned_on_day else "88px"
+            day_html = (
+                f"<div style='min-height:{min_height};padding:8px;border-radius:12px;"
                 f"border:1px solid rgba(148,163,184,.16);background:rgba(16,232,138,{opacity:.3f})'>"
                 f"<strong>{day_number}</strong><br>"
                 f"<span style='font-size:12px;color:#f6a6b1'>−{currency(totals['expense'])}</span><br>"
-                f"<span style='font-size:12px;color:#6ee7a8'>+{currency(totals['income'])}</span></div>",
-                unsafe_allow_html=True,
+                f"<span style='font-size:12px;color:#6ee7a8'>+{currency(totals['income'])}</span>"
+                f"{planned_line}</div>"
             )
+            column.markdown(day_html, unsafe_allow_html=True)
 
     options = [month_start + timedelta(days=day_offset) for day_offset in range((month_end - month_start).days + 1)]
     default_day = date.today() if month_start <= date.today() <= month_end else month_start
@@ -1183,6 +1282,10 @@ def render_spending_calendar(transactions, currency):
         key="spending_calendar_selected_day",
     )
     selected_rows = [row for row in month_rows if row["_day"] == selected_day]
+    planned_selected = [
+        planned for planned in planned_expenses
+        if planned["due_date"] == selected_day.isoformat()
+    ]
     if selected_rows:
         details = pd.DataFrame([
             {
@@ -1196,6 +1299,35 @@ def render_spending_calendar(transactions, currency):
         st.dataframe(details, use_container_width=True, hide_index=True)
     else:
         st.info("No transactions recorded for this day.")
+    if planned_selected:
+        st.subheader("Planned expenses")
+        for planned in planned_selected:
+            with st.container(border=True):
+                details_col, paid_col, cancel_col = st.columns([3, 1, 1])
+                details_col.markdown(
+                    f"**{planned['title']}** · {currency(planned['amount'])} · {planned['category']}"
+                )
+                reminder_label = (
+                    "Email sent" if planned["email_sent_at"]
+                    else (
+                        "Email reminder on due date" if int(planned["reminder_days_before"]) == 0
+                        else f"Email reminder {planned['reminder_days_before']} day(s) before"
+                    ) if planned["email_reminder"]
+                    else "No email reminder"
+                )
+                details_col.caption(reminder_label)
+                if paid_col.button("Mark paid", key=f"planned_paid_{planned['id']}"):
+                    complete_planned_expense_for_user(user_id, planned["id"], date.today())
+                    st.session_state["planned_expense_notice"] = (
+                        f"{planned['title']} marked paid and added to Transaction History."
+                    )
+                    st.rerun()
+                if cancel_col.button("Cancel", key=f"planned_cancel_{planned['id']}"):
+                    cancel_planned_expense_for_user(user_id, planned["id"])
+                    st.session_state["planned_expense_notice"] = (
+                        f"{planned['title']} removed from upcoming expenses."
+                    )
+                    st.rerun()
 
 
 def render_budgets_page(user_id, transactions, currency):
@@ -1660,7 +1792,7 @@ if page == "Overview":
             render_goal_alerts(goal_notification_state)
 
 elif page == "Spending Calendar":
-    render_spending_calendar(transactions, currency)
+    render_spending_calendar(user_id, transactions, currency, google_email)
 
 elif page == "Budgets":
     render_budgets_page(user_id, transactions, currency)

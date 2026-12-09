@@ -183,8 +183,34 @@ def initialize_db():
         """)
 
         connection.execute("""
+            CREATE TABLE IF NOT EXISTS planned_expenses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'Bills',
+                amount REAL NOT NULL CHECK(amount > 0),
+                due_date TEXT NOT NULL,
+                reminder_days_before INTEGER NOT NULL DEFAULT 1
+                    CHECK(reminder_days_before BETWEEN 0 AND 30),
+                email_reminder INTEGER NOT NULL DEFAULT 1
+                    CHECK(email_reminder IN (0, 1)),
+                email_sent_at TEXT,
+                last_email_attempt_on TEXT,
+                status TEXT NOT NULL DEFAULT 'planned'
+                    CHECK(status IN ('planned', 'paid', 'cancelled')),
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+        """)
+
+        connection.execute("""
             CREATE INDEX IF NOT EXISTS idx_transaction_date
             ON transactions(transaction_date)
+        """)
+
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_planned_expenses_user_due
+            ON planned_expenses(user_id, due_date, status)
         """)
 
         connection.commit()
@@ -685,6 +711,199 @@ def delete_category_budget_for_user(user_id, category):
         cursor = connection.execute(
             "DELETE FROM category_budgets WHERE user_id = ? AND category = ?",
             (user_id, str(category)),
+        )
+        connection.commit()
+        return cursor.rowcount > 0
+    finally:
+        connection.close()
+
+
+def add_planned_expense_for_user(
+    user_id,
+    title,
+    amount,
+    due_date,
+    category="Bills",
+    reminder_days_before=1,
+    email_reminder=True,
+):
+    title = str(title or "").strip()
+    category = str(category or "Bills").strip() or "Bills"
+    amount = float(amount)
+    due_date = date.fromisoformat(str(due_date))
+    reminder_days_before = int(reminder_days_before)
+    if not title:
+        raise ValueError("Expense name cannot be empty.")
+    if not isfinite(amount) or amount <= 0:
+        raise ValueError("Amount must be a positive number.")
+    if due_date < date.today():
+        raise ValueError("Choose today or a future due date.")
+    if not 0 <= reminder_days_before <= 30:
+        raise ValueError("Reminder lead time must be from 0 to 30 days.")
+
+    connection = get_connection()
+    try:
+        cursor = connection.execute(
+            """
+            INSERT INTO planned_expenses (
+                user_id, title, category, amount, due_date,
+                reminder_days_before, email_reminder
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                user_id,
+                title,
+                category,
+                amount,
+                due_date.isoformat(),
+                reminder_days_before,
+                int(bool(email_reminder)),
+            ),
+        )
+        connection.commit()
+        return cursor.lastrowid
+    finally:
+        connection.close()
+
+
+def get_planned_expenses_for_user(user_id):
+    connection = get_connection()
+    try:
+        rows = connection.execute(
+            """
+            SELECT id, title, category, amount, due_date,
+                   reminder_days_before, email_reminder, email_sent_at, status
+            FROM planned_expenses
+            WHERE user_id = ? AND status = 'planned'
+            ORDER BY due_date, id
+            """,
+            (user_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        connection.close()
+
+
+def get_due_planned_expense_reminders_for_user(user_id, today=None):
+    today = (today or date.today()).isoformat()
+    connection = get_connection()
+    try:
+        rows = connection.execute(
+            """
+            SELECT id, title, category, amount, due_date, reminder_days_before
+            FROM planned_expenses
+            WHERE user_id = ?
+              AND status = 'planned'
+              AND email_reminder = 1
+              AND email_sent_at IS NULL
+              AND date(due_date, '-' || reminder_days_before || ' days') <= ?
+              AND (last_email_attempt_on IS NULL OR last_email_attempt_on < ?)
+            ORDER BY due_date, id
+            """,
+            (user_id, today, today),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        connection.close()
+
+
+def mark_planned_expense_email_attempt_for_user(user_id, expense_id, today=None):
+    attempted_on = (today or date.today()).isoformat()
+    connection = get_connection()
+    try:
+        cursor = connection.execute(
+            """
+            UPDATE planned_expenses
+            SET last_email_attempt_on = ?
+            WHERE user_id = ? AND id = ? AND status = 'planned'
+            """,
+            (attempted_on, user_id, expense_id),
+        )
+        connection.commit()
+        return cursor.rowcount > 0
+    finally:
+        connection.close()
+
+
+def mark_planned_expense_email_sent_for_user(user_id, expense_id):
+    connection = get_connection()
+    try:
+        cursor = connection.execute(
+            """
+            UPDATE planned_expenses
+            SET email_sent_at = CURRENT_TIMESTAMP
+            WHERE user_id = ? AND id = ? AND status = 'planned'
+            """,
+            (user_id, expense_id),
+        )
+        connection.commit()
+        return cursor.rowcount > 0
+    finally:
+        connection.close()
+
+
+def complete_planned_expense_for_user(user_id, expense_id, transaction_date):
+    transaction_date = date.fromisoformat(str(transaction_date)).isoformat()
+    connection = get_connection()
+    try:
+        expense = connection.execute(
+            """
+            SELECT title, category, amount
+            FROM planned_expenses
+            WHERE user_id = ? AND id = ? AND status = 'planned'
+            """,
+            (user_id, expense_id),
+        ).fetchone()
+        if not expense:
+            return False
+
+        connection.execute(
+            """
+            INSERT INTO transactions (
+                user_id, transaction_date, description, amount,
+                transaction_type, category
+            )
+            VALUES (?, ?, ?, ?, 'expense', ?)
+            """,
+            (
+                user_id,
+                transaction_date,
+                expense["title"],
+                expense["amount"],
+                expense["category"],
+            ),
+        )
+        cursor = connection.execute(
+            """
+            UPDATE planned_expenses
+            SET status = 'paid'
+            WHERE user_id = ? AND id = ? AND status = 'planned'
+            """,
+            (user_id, expense_id),
+        )
+        if cursor.rowcount == 0:
+            connection.rollback()
+            return False
+        connection.commit()
+        return True
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+def cancel_planned_expense_for_user(user_id, expense_id):
+    connection = get_connection()
+    try:
+        cursor = connection.execute(
+            """
+            UPDATE planned_expenses
+            SET status = 'cancelled'
+            WHERE user_id = ? AND id = ? AND status = 'planned'
+            """,
+            (user_id, expense_id),
         )
         connection.commit()
         return cursor.rowcount > 0
