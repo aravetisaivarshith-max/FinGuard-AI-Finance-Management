@@ -160,6 +160,29 @@ def initialize_db():
         """)
 
         connection.execute("""
+            CREATE TABLE IF NOT EXISTS user_budget_settings (
+                user_id INTEGER PRIMARY KEY,
+                cycle_start_day INTEGER NOT NULL DEFAULT 1
+                    CHECK(cycle_start_day BETWEEN 1 AND 31),
+                monthly_salary_limit REAL NOT NULL DEFAULT 0
+                    CHECK(monthly_salary_limit >= 0),
+                updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+        """)
+
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS category_budgets (
+                user_id INTEGER NOT NULL,
+                category TEXT NOT NULL,
+                monthly_limit REAL NOT NULL CHECK(monthly_limit > 0),
+                updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, category),
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+        """)
+
+        connection.execute("""
             CREATE INDEX IF NOT EXISTS idx_transaction_date
             ON transactions(transaction_date)
         """)
@@ -562,6 +585,109 @@ def get_transactions_for_user(user_id):
 
         return [dict(row) for row in rows]
 
+    finally:
+        connection.close()
+
+
+def get_budget_settings_for_user(user_id):
+    connection = get_connection()
+    try:
+        row = connection.execute(
+            """
+            SELECT cycle_start_day, monthly_salary_limit
+            FROM user_budget_settings
+            WHERE user_id = ?
+            """,
+            (user_id,),
+        ).fetchone()
+        if row:
+            return dict(row)
+        return {"cycle_start_day": 1, "monthly_salary_limit": 0.0}
+    finally:
+        connection.close()
+
+
+def save_budget_settings_for_user(user_id, cycle_start_day, monthly_salary_limit):
+    cycle_start_day = int(cycle_start_day)
+    monthly_salary_limit = float(monthly_salary_limit)
+    if not 1 <= cycle_start_day <= 31:
+        raise ValueError("Payday must be between the 1st and 31st.")
+    if not isfinite(monthly_salary_limit) or monthly_salary_limit < 0:
+        raise ValueError("Monthly salary limit must be a non-negative amount.")
+
+    connection = get_connection()
+    try:
+        connection.execute(
+            """
+            INSERT INTO user_budget_settings (
+                user_id, cycle_start_day, monthly_salary_limit, updated_at
+            )
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(user_id) DO UPDATE SET
+                cycle_start_day = excluded.cycle_start_day,
+                monthly_salary_limit = excluded.monthly_salary_limit,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (user_id, cycle_start_day, monthly_salary_limit),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def get_category_budgets_for_user(user_id):
+    connection = get_connection()
+    try:
+        rows = connection.execute(
+            """
+            SELECT category, monthly_limit
+            FROM category_budgets
+            WHERE user_id = ?
+            ORDER BY category COLLATE NOCASE
+            """,
+            (user_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        connection.close()
+
+
+def save_category_budget_for_user(user_id, category, monthly_limit):
+    category = str(category or "").strip()
+    monthly_limit = float(monthly_limit)
+    if not category:
+        raise ValueError("Choose a category.")
+    if not isfinite(monthly_limit) or monthly_limit <= 0:
+        raise ValueError("Category limit must be a positive amount.")
+
+    connection = get_connection()
+    try:
+        connection.execute(
+            """
+            INSERT INTO category_budgets (
+                user_id, category, monthly_limit, updated_at
+            )
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(user_id, category) DO UPDATE SET
+                monthly_limit = excluded.monthly_limit,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (user_id, category, monthly_limit),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def delete_category_budget_for_user(user_id, category):
+    connection = get_connection()
+    try:
+        cursor = connection.execute(
+            "DELETE FROM category_budgets WHERE user_id = ? AND category = ?",
+            (user_id, str(category)),
+        )
+        connection.commit()
+        return cursor.rowcount > 0
     finally:
         connection.close()
 

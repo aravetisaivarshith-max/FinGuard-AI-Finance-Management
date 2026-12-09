@@ -4,6 +4,7 @@ import pandas as pd
 import numpy as np
 import html
 import hashlib
+import calendar
 from src.scam_detector import analyze_scam_message
 import joblib
 import plotly.express as px
@@ -21,7 +22,7 @@ from src.activity_monitor import (
     analyze_unusual_spending
 )
 from pathlib import Path
-from datetime import date
+from datetime import date, timedelta
 
 from src.database import (
     initialize_db,
@@ -34,10 +35,16 @@ from src.database import (
     imported_statement_file_exists,
     mark_statement_file_imported,
     save_fraud_assessment_for_user,
-    get_fraud_assessments
+    get_fraud_assessments,
+    get_budget_settings_for_user,
+    save_budget_settings_for_user,
+    get_category_budgets_for_user,
+    save_category_budget_for_user,
+    delete_category_budget_for_user,
 )
 
 from src.fraud_detection import create_fraud_features
+from src.finance_features import pay_cycle_window, find_recurring_expenses
 
 
 # =====================================================
@@ -750,6 +757,9 @@ section = st.sidebar.radio(
 
 if section == "📊 Dashboard":
     dashboard_pages = {
+        "📅 Spending Calendar": "Spending Calendar",
+        "💰 Budgets": "Budgets",
+        "🔔 Recurring Payments": "Recurring Payments",
         "📈 Overview": "Overview",
         "🎯 Goals": "Goals",
         "➕ Add Transactions": "Add Transaction",
@@ -1090,6 +1100,282 @@ goal_notification_state = evaluate_goal_notifications(
 )
 
 
+def render_spending_calendar(transactions, currency):
+    st.title("📅 Spending Calendar")
+    st.caption("A color-coded view of daily expenses and income for the selected month.")
+
+    dates = pd.to_datetime(
+        [row.get("transaction_date") for row in transactions], errors="coerce"
+    )
+    valid_dates = dates.dropna()
+    first_year = int(valid_dates.year.min()) if not valid_dates.empty else date.today().year
+    last_year = max(date.today().year, int(valid_dates.year.max())) if not valid_dates.empty else date.today().year
+    years = list(range(max(first_year, last_year - 8), last_year + 1))
+    default_year = date.today().year if date.today().year in years else years[-1]
+    month_col, year_col = st.columns([1, 1])
+    with month_col:
+        selected_month = st.selectbox(
+            "Month", list(range(1, 13)), index=date.today().month - 1,
+            format_func=lambda month_number: calendar.month_name[month_number],
+            key="spending_calendar_month",
+        )
+    with year_col:
+        selected_year = st.selectbox(
+            "Year", years, index=years.index(default_year),
+            key="spending_calendar_year",
+        )
+
+    month_start = date(selected_year, selected_month, 1)
+    month_end = date(selected_year, selected_month, calendar.monthrange(selected_year, selected_month)[1])
+    month_rows = []
+    daily_totals = {}
+    for row in transactions:
+        transaction_day = pd.to_datetime(row.get("transaction_date"), errors="coerce")
+        if pd.isna(transaction_day) or transaction_day.year != selected_year or transaction_day.month != selected_month:
+            continue
+        row_copy = dict(row)
+        row_copy["_day"] = transaction_day.date()
+        row_copy["_amount"] = float(pd.to_numeric(row.get("amount"), errors="coerce") or 0)
+        month_rows.append(row_copy)
+        day_totals = daily_totals.setdefault(transaction_day.day, {"income": 0.0, "expense": 0.0})
+        kind = str(row.get("transaction_type", "")).strip().casefold()
+        if kind in day_totals:
+            day_totals[kind] += row_copy["_amount"]
+
+    total_income = sum(totals["income"] for totals in daily_totals.values())
+    total_expenses = sum(totals["expense"] for totals in daily_totals.values())
+    metric_cols = st.columns(3)
+    metric_cols[0].metric("Income", currency(total_income))
+    metric_cols[1].metric("Expenses", currency(total_expenses))
+    metric_cols[2].metric("Net for month", currency(total_income - total_expenses))
+    st.caption("More intense teal shading means higher spending. A green amount marks income.")
+
+    max_expense = max((totals["expense"] for totals in daily_totals.values()), default=0.0)
+    weekdays = st.columns(7, gap="small")
+    for column, weekday in zip(weekdays, ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")):
+        column.markdown(f"**{weekday}**")
+
+    for week in calendar.Calendar(firstweekday=0).monthdayscalendar(selected_year, selected_month):
+        columns = st.columns(7, gap="small")
+        for column, day_number in zip(columns, week):
+            if day_number == 0:
+                column.markdown("<div style='height:88px'></div>", unsafe_allow_html=True)
+                continue
+            totals = daily_totals.get(day_number, {"income": 0.0, "expense": 0.0})
+            intensity = totals["expense"] / max_expense if max_expense else 0.0
+            opacity = 0.07 + intensity * 0.28 if totals["expense"] else 0.035
+            column.markdown(
+                f"<div style='min-height:88px;padding:8px;border-radius:12px;"
+                f"border:1px solid rgba(148,163,184,.16);background:rgba(16,232,138,{opacity:.3f})'>"
+                f"<strong>{day_number}</strong><br>"
+                f"<span style='font-size:12px;color:#f6a6b1'>−{currency(totals['expense'])}</span><br>"
+                f"<span style='font-size:12px;color:#6ee7a8'>+{currency(totals['income'])}</span></div>",
+                unsafe_allow_html=True,
+            )
+
+    options = [month_start + timedelta(days=day_offset) for day_offset in range((month_end - month_start).days + 1)]
+    default_day = date.today() if month_start <= date.today() <= month_end else month_start
+    selected_day = st.selectbox(
+        "Inspect transactions for a day",
+        options,
+        index=options.index(default_day),
+        format_func=lambda selected: selected.strftime("%A, %d %B %Y"),
+        key="spending_calendar_selected_day",
+    )
+    selected_rows = [row for row in month_rows if row["_day"] == selected_day]
+    if selected_rows:
+        details = pd.DataFrame([
+            {
+                "Type": str(row.get("transaction_type", "")).title(),
+                "Amount": currency(row["_amount"]),
+                "Category": row.get("category", "Uncategorized"),
+                "Description": row.get("description", ""),
+            }
+            for row in selected_rows
+        ])
+        st.dataframe(details, use_container_width=True, hide_index=True)
+    else:
+        st.info("No transactions recorded for this day.")
+
+
+def render_budgets_page(user_id, transactions, currency):
+    st.title("💰 Payday Budgets")
+    st.caption("Set your pay cycle and optional category limits. The allowance starts fresh on your payday.")
+    st.caption("These are tracking alerts only; FinGuard cannot lock funds or block a bank payment.")
+
+    settings = get_budget_settings_for_user(user_id)
+    with st.form("pay_cycle_settings_form"):
+        setting_cols = st.columns(2)
+        with setting_cols[0]:
+            cycle_start_day = st.number_input(
+                "Payday / cycle start day of month",
+                min_value=1,
+                max_value=31,
+                value=int(settings["cycle_start_day"]),
+                step=1,
+                help="For a 29th, 30th, or 31st payday in a shorter month, the cycle begins on that month's last day.",
+            )
+        with setting_cols[1]:
+            monthly_salary_limit = st.number_input(
+                "Monthly salary limit (₹)",
+                min_value=0.0,
+                value=float(settings["monthly_salary_limit"]),
+                step=1000.0,
+                help="This is the current cycle's spending reference. Previous months' savings are not added to it.",
+            )
+        saved_settings = st.form_submit_button("Save payday settings", type="primary")
+    if saved_settings:
+        save_budget_settings_for_user(user_id, cycle_start_day, monthly_salary_limit)
+        st.success("Payday cycle settings saved.")
+        st.rerun()
+
+    cycle_start, cycle_end = pay_cycle_window(date.today(), settings["cycle_start_day"])
+    cycle_last_day = cycle_end - timedelta(days=1)
+    st.markdown(f"**Current cycle:** {cycle_start:%d %b %Y} – {cycle_last_day:%d %b %Y}")
+    st.caption("Only expenses dated inside this cycle count against this month's allowance. Earlier savings are kept outside this budget calculation.")
+
+    category_spend = {}
+    for row in transactions:
+        if str(row.get("transaction_type", "")).strip().casefold() != "expense":
+            continue
+        transaction_day = pd.to_datetime(row.get("transaction_date"), errors="coerce")
+        if pd.isna(transaction_day) or not (cycle_start <= transaction_day.date() < cycle_end):
+            continue
+        amount = float(pd.to_numeric(row.get("amount"), errors="coerce") or 0)
+        category = str(row.get("category") or "Uncategorized").strip() or "Uncategorized"
+        category_spend[category] = category_spend.get(category, 0.0) + amount
+
+    spent = sum(category_spend.values())
+    monthly_salary_limit = float(settings["monthly_salary_limit"])
+    summary_cols = st.columns(3)
+    summary_cols[0].metric("Cycle salary limit", currency(monthly_salary_limit) if monthly_salary_limit else "Not set")
+    summary_cols[1].metric("Spent this cycle", currency(spent))
+    remaining = monthly_salary_limit - spent if monthly_salary_limit else None
+    summary_cols[2].metric("Salary limit remaining", currency(remaining) if remaining is not None else "—")
+    if monthly_salary_limit and spent > monthly_salary_limit:
+        st.error(f"Spending is {currency(spent - monthly_salary_limit)} above this cycle's salary limit. Previous savings are excluded from this comparison.")
+    elif monthly_salary_limit and spent >= monthly_salary_limit * 0.8:
+        st.warning("You have used at least 80% of this cycle's salary limit.")
+    elif not monthly_salary_limit:
+        st.info("Add a monthly salary limit above to turn on overall overspending alerts.")
+
+    st.subheader("Category limits")
+    budgets = get_category_budgets_for_user(user_id)
+    expense_categories = {
+        str(row.get("category") or "Uncategorized").strip() or "Uncategorized"
+        for row in transactions
+        if str(row.get("transaction_type", "")).strip().casefold() == "expense"
+    }
+    category_choices = sorted(expense_categories | {item["category"] for item in budgets} | {
+        "Food", "Shopping", "Transportation", "Bills", "Education",
+        "Healthcare", "Entertainment", "Uncategorized", "Other",
+    }, key=str.casefold)
+    with st.form("category_budget_form"):
+        category_col, amount_col = st.columns([1, 1])
+        with category_col:
+            selected_category = st.selectbox("Category", category_choices)
+        with amount_col:
+            category_limit = st.number_input("Monthly limit (₹)", min_value=1.0, value=1000.0, step=100.0)
+        save_category = st.form_submit_button("Save category limit", type="primary")
+    if save_category:
+        save_category_budget_for_user(user_id, selected_category, category_limit)
+        st.success(f"{selected_category} limit saved.")
+        st.rerun()
+
+    if not budgets:
+        st.info("Set a category limit to see its progress and overspending alerts here.")
+    else:
+        if monthly_salary_limit and sum(float(item["monthly_limit"]) for item in budgets) > monthly_salary_limit:
+            st.caption("Your category limits add up to more than your overall salary limit.")
+        budget_columns = st.columns(2)
+        for index, item in enumerate(budgets):
+            category = item["category"]
+            limit = float(item["monthly_limit"])
+            category_amount = category_spend.get(category, 0.0)
+            ratio = category_amount / limit if limit else 0.0
+            with budget_columns[index % 2]:
+                with st.container(border=True):
+                    title_col, remove_col = st.columns([4, 1])
+                    title_col.markdown(f"**{category}**")
+                    if remove_col.button("Remove", key=f"remove_budget_{index}"):
+                        delete_category_budget_for_user(user_id, category)
+                        st.rerun()
+                    st.progress(min(ratio, 1.0))
+                    st.caption(f"{currency(category_amount)} of {currency(limit)} used")
+                    if ratio > 1:
+                        st.error(f"Over this category limit by {currency(category_amount - limit)}.")
+                    elif ratio >= 0.8:
+                        st.warning("Close to this category limit.")
+                    else:
+                        st.caption(f"{currency(limit - category_amount)} left in this category.")
+
+
+def render_recurring_payments(transactions, currency):
+    st.title("🔔 Recurring Payment Reminders")
+    st.caption("Estimated from repeated transactions with a similar amount and timing. Check each reminder against your actual bills.")
+    reminders = find_recurring_expenses(transactions, date.today())
+    if not reminders:
+        st.info("No likely weekly or monthly payments found yet. Repeated expenses with similar amounts help create estimates.")
+        return
+
+    today = date.today()
+    for reminder in reminders:
+        due = reminder["next_expected"]
+        days_until = (due - today).days
+        with st.container(border=True):
+            left, middle, right = st.columns([2, 2, 1])
+            left.markdown(f"**{reminder['merchant']}**")
+            left.caption(f"Likely {reminder['frequency'].lower()} payment · {reminder['occurrences']} matching transactions")
+            middle.markdown(f"Typical amount: **{currency(reminder['typical_amount'])}**")
+            middle.caption(f"Last seen {reminder['last_seen']:%d %b %Y}")
+            right.markdown(f"**{due:%d %b}**")
+            if days_until < 0:
+                right.caption("Estimated date passed")
+            elif days_until == 0:
+                right.caption("Estimated for today")
+            else:
+                right.caption(f"About {days_until} days away")
+
+
+def render_overview_budget_alert(user_id, transactions, currency):
+    settings = get_budget_settings_for_user(user_id)
+    cycle_start, cycle_end = pay_cycle_window(date.today(), settings["cycle_start_day"])
+    spend_by_category = {}
+    for row in transactions:
+        if str(row.get("transaction_type", "")).strip().casefold() != "expense":
+            continue
+        transaction_day = pd.to_datetime(row.get("transaction_date"), errors="coerce")
+        if pd.isna(transaction_day) or not (cycle_start <= transaction_day.date() < cycle_end):
+            continue
+        amount = float(pd.to_numeric(row.get("amount"), errors="coerce") or 0)
+        category = str(row.get("category") or "Uncategorized").strip() or "Uncategorized"
+        spend_by_category[category] = spend_by_category.get(category, 0.0) + amount
+
+    total_spent = sum(spend_by_category.values())
+    salary_limit = float(settings["monthly_salary_limit"])
+    budget_alerts = []
+    for budget in get_category_budgets_for_user(user_id):
+        category = budget["category"]
+        amount = spend_by_category.get(category, 0.0)
+        limit = float(budget["monthly_limit"])
+        if amount > limit:
+            budget_alerts.append(f"{category}: over by {currency(amount - limit)}")
+
+    if salary_limit and total_spent > salary_limit:
+        st.error(
+            f"Pay-cycle alert: spending is {currency(total_spent - salary_limit)} over "
+            f"your salary limit ({currency(total_spent)} of {currency(salary_limit)}). "
+            "Previous-cycle savings are excluded."
+        )
+    elif salary_limit and total_spent >= salary_limit * 0.8:
+        st.warning(f"Pay-cycle alert: {currency(total_spent)} of {currency(salary_limit)} used so far.")
+    elif not salary_limit and not get_category_budgets_for_user(user_id):
+        st.caption("Set a salary limit and payday to see pay-cycle alerts on the Overview page.")
+
+    if budget_alerts:
+        st.warning("Category budget alert: " + "; ".join(budget_alerts[:3]) + ".")
+
+
 # =====================================================
 # 11. OVERVIEW PAGE
 # =====================================================
@@ -1200,6 +1486,18 @@ if page == "Overview":
                 f'<div class="kpi-note">{note}</div></div>',
                 unsafe_allow_html=True,
             )
+
+    render_overview_budget_alert(user_id, transactions, currency)
+    upcoming_payments = [
+        item for item in find_recurring_expenses(transactions, date.today())
+        if 0 <= (item["next_expected"] - date.today()).days <= 7
+    ]
+    if upcoming_payments:
+        due_summary = ", ".join(
+            f"{item['merchant']} ({currency(item['typical_amount'])}, {item['next_expected']:%d %b})"
+            for item in upcoming_payments[:3]
+        )
+        st.info(f"Possible recurring payments coming up: {due_summary}. These dates are estimates from past transactions.")
 
     st.write("")
     chart_col, spending_col = st.columns([1.8, 1])
@@ -1360,6 +1658,15 @@ if page == "Overview":
                 "🟢 Available", currency(goal_notification_state["monthly_balance"])
             )
             render_goal_alerts(goal_notification_state)
+
+elif page == "Spending Calendar":
+    render_spending_calendar(transactions, currency)
+
+elif page == "Budgets":
+    render_budgets_page(user_id, transactions, currency)
+
+elif page == "Recurring Payments":
+    render_recurring_payments(transactions, currency)
 
 elif page == "Goals":
     st.title("🎯 Goal-Based Plan")
